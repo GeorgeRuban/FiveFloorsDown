@@ -1,0 +1,356 @@
+import { useEffect, useRef, useState } from 'react'
+import { type Session, numberOf } from '../app/session'
+import { HEIGHT, type Item, type Point, type Tile, WIDTH, apart, at, inside, visibleFrom } from '../engine/floor'
+import { type Game, groupName } from '../engine/game'
+import { MONSTERS } from '../engine/monsters'
+
+const CELL = 28
+/** Milliseconds for a token to slide to its new square. */
+const SLIDE = 140
+const POP = 900
+
+/** The blue of old module maps, where everything unknown is solid ink. */
+const INK = '#2b6c9f'
+const LINE = '#a9cbe1'
+const FLOOR = '#fbfdfe'
+const DIM = '#cfe1ed'
+const DARK = '#173b57'
+const RED = '#b3282d'
+
+interface Token {
+  id: number
+  letter: string
+  from: Point
+  to: Point
+  since: number
+}
+
+export default function DungeonMap({ session }: { session: Session }) {
+  const game = session.game!
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const box = useRef<HTMLDivElement>(null)
+  const tokens = useRef(new Map<number, Token>())
+  const pops = useRef({ last: game.events.at(-1)?.id ?? 0, list: [] as { at: Point; text: string; kind: string; since: number }[] })
+  const [size, setSize] = useState({ w: 640, h: 420 })
+  const [hover, setHover] = useState<Point | null>(null)
+  const depth = useRef(game.depth)
+
+  useEffect(() => {
+    const watch = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect
+      setSize({ w: Math.floor(width), h: Math.floor(height) })
+    })
+    watch.observe(box.current!)
+    return () => watch.disconnect()
+  }, [])
+
+  // Draw after every change, and keep drawing while anything is moving.
+  useEffect(() => {
+    const el = canvas.current!
+    const ctx = el.getContext('2d')!
+    const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+    const scale = devicePixelRatio || 1
+    el.width = size.w * scale
+    el.height = size.h * scale
+    const now = performance.now()
+    if (depth.current !== game.depth) {
+      depth.current = game.depth
+      tokens.current.clear()
+      pops.current.list = []
+    }
+    const known = tokens.current
+    const present = [game.hero, ...game.alive]
+    for (const id of [...known.keys()]) if (!present.some((a) => a.id === id)) known.delete(id)
+    for (const a of present) {
+      const t = known.get(a.id)
+      if (!t) known.set(a.id, { id: a.id, letter: a.kind ? MONSTERS[a.kind].letter + numberOf(game, a) : game.build.name.trim()[0].toUpperCase(), from: a, to: { x: a.x, y: a.y }, since: 0 })
+      else if (t.to.x !== a.x || t.to.y !== a.y) {
+        t.from = still ? a : place(t, now)
+        t.to = { x: a.x, y: a.y }
+        t.since = now
+      }
+    }
+    for (const e of game.events) {
+      if (e.id <= pops.current.last || !e.pop) continue
+      const same = pops.current.list.filter((p) => p.at.x === e.pop!.x && p.at.y === e.pop!.y && now - p.since < 100).length
+      pops.current.list.push({ at: e.pop, text: e.pop.text, kind: e.kind, since: now + same * 250 })
+    }
+    pops.current.last = game.events.at(-1)?.id ?? 0
+
+    let frame = 0
+    const paint = () => {
+      const t = performance.now()
+      pops.current.list = pops.current.list.filter((p) => t - p.since < POP)
+      ctx.setTransform(scale, 0, 0, scale, 0, 0)
+      draw(ctx, session, size, known, pops.current.list, hover, t)
+      const busy = pops.current.list.length > 0 || [...known.values()].some((k) => t - k.since < SLIDE)
+      if (busy) frame = requestAnimationFrame(paint)
+    }
+    paint()
+    return () => cancelAnimationFrame(frame)
+  })
+
+  const squareAt = (e: React.PointerEvent | React.MouseEvent): Point | null => {
+    const rect = canvas.current!.getBoundingClientRect()
+    const cam = camera(place(tokens.current.get(0)!, performance.now()), size)
+    const p = { x: Math.floor((e.clientX - rect.left + cam.x) / CELL), y: Math.floor((e.clientY - rect.top + cam.y) / CELL) }
+    return inside(p.x, p.y) ? p : null
+  }
+
+  const click = (e: React.MouseEvent) => {
+    const p = squareAt(e)
+    if (!p || !game.herosTurn) return
+    if (session.walking) return session.stop()
+    const who = game.inSight.find((m) => m.x === p.x && m.y === p.y)
+    if (who) session.aim(who.id)
+    else session.goTo(p)
+  }
+
+  const seen = game.inSight
+  const label = `Map of floor ${game.depth}. ${seen.length
+    ? `In sight: ${seen.map((m) => `${`${m.name} ${numberOf(game, m)}`.trim()}, ${apart(m, game.hero) * 5} feet away${m.awake ? '' : ', unaware'}`).join('; ')}`
+    : 'No monsters in sight'}.`
+
+  return (
+    <div className="map" ref={box}>
+      <canvas
+        ref={canvas} style={{ width: size.w, height: size.h }} role="img" aria-label={label}
+        onClick={click}
+        onPointerMove={(e) => {
+          const p = e.pointerType === 'mouse' ? squareAt(e) : null
+          if (p?.x !== hover?.x || p?.y !== hover?.y) setHover(p)
+        }}
+        onPointerLeave={() => setHover(null)}
+      />
+      <p className="map-note">{hint(game, hover)}</p>
+    </div>
+  )
+}
+
+/** What's under the pointer. */
+function hint(game: Game, p: Point | null): string {
+  if (!p || !game.floor.seen[at(p.x, p.y)]) return `Floor ${game.depth}`
+  const who = game.inSight.find((m) => m.x === p.x && m.y === p.y)
+  if (who) {
+    const feet = `${apart(who, game.hero) * 5} ft`
+    return who.awake ? `${`${who.name} ${numberOf(game, who)}`.trim()}, ${who.hp}/${who.maxHp} HP, AC ${who.ac}, ${feet}` : `${groupName([who])}, unaware, ${feet}`
+  }
+  const move = game.herosTurn ? game.moves.get(at(p.x, p.y)) : undefined
+  if (move) return `Move ${move.feet} ft${move.risky ? ', provoking an Opportunity Attack' : ''}`
+  const item = game.floor.items.find((i) => i.x === p.x && i.y === p.y)
+  if (item) return { gold: 'Gold', potion: 'Potion of Healing', greater: 'Potion of Greater Healing', armor: 'Armor', weapon: 'A magic item' }[item.kind]
+  const names: Partial<Record<Tile, string>> = { door: 'Closed door', open: 'Open door', down: 'Stairs down', up: 'Stairs up, and a peddler' }
+  return names[game.floor.tiles[at(p.x, p.y)]] ?? `Floor ${game.depth}`
+}
+
+function place(t: Token, now: number): Point {
+  const k = Math.min(1, (now - t.since) / SLIDE)
+  return { x: t.from.x + (t.to.x - t.from.x) * k, y: t.from.y + (t.to.y - t.from.y) * k }
+}
+
+/** The top left corner of the view, in pixels of the whole map: centred on the hero, but not past the edges. */
+function camera(p: Point, { w, h }: { w: number; h: number }): Point {
+  const along = (middle: number, view: number, whole: number) =>
+    view >= whole ? (whole - view) / 2 : Math.max(0, Math.min(whole - view, middle - view / 2))
+  return { x: along((p.x + 0.5) * CELL, w, WIDTH * CELL), y: along((p.y + 0.5) * CELL, h, HEIGHT * CELL) }
+}
+
+function draw(
+  ctx: CanvasRenderingContext2D, session: Session, size: { w: number; h: number }, tokens: Map<number, Token>,
+  pops: { at: Point; text: string; kind: string; since: number }[], hover: Point | null, now: number,
+): void {
+  const game = session.game!
+  const { floor, hero } = game
+  const cam = camera(place(tokens.get(0)!, now), size)
+  const visible = visibleFrom(floor, hero)
+  ctx.fillStyle = INK
+  ctx.fillRect(0, 0, size.w, size.h)
+  ctx.save()
+  ctx.translate(-Math.round(cam.x), -Math.round(cam.y))
+
+  const left = Math.max(0, Math.floor(cam.x / CELL))
+  const top = Math.max(0, Math.floor(cam.y / CELL))
+  const right = Math.min(WIDTH - 1, Math.ceil((cam.x + size.w) / CELL))
+  const bottom = Math.min(HEIGHT - 1, Math.ceil((cam.y + size.h) / CELL))
+  const moves = game.herosTurn ? game.moves : new Map<number, { feet: number; risky: boolean }>()
+
+  for (let y = top; y <= bottom; y++) {
+    for (let x = left; x <= right; x++) {
+      const i = at(x, y)
+      const tile = floor.tiles[i]
+      if (!floor.seen[i] || tile === 'wall') continue
+      const px = x * CELL
+      const py = y * CELL
+      ctx.fillStyle = visible.has(i) ? FLOOR : DIM
+      ctx.fillRect(px, py, CELL, CELL)
+      ctx.strokeStyle = LINE
+      ctx.lineWidth = 1
+      ctx.strokeRect(px + 0.5, py + 0.5, CELL, CELL)
+      const move = moves.get(i)
+      if (move) {
+        ctx.fillStyle = move.risky ? '#b3282d24' : '#e9b94955'
+        ctx.fillRect(px + 1, py + 1, CELL - 1, CELL - 1)
+      }
+      if (tile === 'door' || tile === 'open') drawDoor(ctx, floor.tiles, x, y, tile === 'open')
+      if (tile === 'down' || tile === 'up') drawStairs(ctx, px, py, tile === 'down')
+    }
+  }
+  for (const item of floor.items) if (floor.seen[at(item.x, item.y)]) drawItem(ctx, item)
+
+  if (hover && floor.seen[at(hover.x, hover.y)] && floor.tiles[at(hover.x, hover.y)] !== 'wall') {
+    ctx.strokeStyle = DARK
+    ctx.lineWidth = 2
+    ctx.strokeRect(hover.x * CELL + 2, hover.y * CELL + 2, CELL - 3, CELL - 3)
+  }
+
+  const target = session.target
+  for (const m of game.inSight) {
+    const t = tokens.get(m.id)
+    if (t) drawToken(ctx, place(t, now), t.letter, RED, m.awake, m.hp / m.maxHp, m === target)
+  }
+  const me = tokens.get(0)!
+  if (hero.hp > 0) drawToken(ctx, place(me, now), me.letter, DARK, true, 1, false)
+  else drawGrave(ctx, hero)
+
+  ctx.textAlign = 'center'
+  ctx.font = '700 15px system-ui, sans-serif'
+  ctx.lineWidth = 4
+  ctx.lineJoin = 'round'
+  for (const p of pops) {
+    const k = (now - p.since) / POP
+    if (k < 0) continue
+    const x = (p.at.x + 0.5) * CELL
+    const y = p.at.y * CELL - k * 12
+    ctx.globalAlpha = Math.min(1, 3 - 3 * k)
+    ctx.strokeStyle = '#fff'
+    ctx.strokeText(p.text, x, y)
+    ctx.fillStyle = p.kind === 'heal' ? '#17552f' : p.kind === 'hit' || p.kind === 'crit' ? RED : DARK
+    ctx.fillText(p.text, x, y)
+    ctx.globalAlpha = 1
+  }
+  ctx.restore()
+}
+
+function drawToken(ctx: CanvasRenderingContext2D, p: Point, letter: string, color: string, solid: boolean, health: number, chosen: boolean): void {
+  const x = (p.x + 0.5) * CELL
+  const y = (p.y + 0.5) * CELL
+  if (chosen) {
+    ctx.strokeStyle = '#e09a10'
+    ctx.lineWidth = 3
+    ctx.beginPath()
+    ctx.arc(x, y, CELL * 0.49, 0, Math.PI * 2)
+    ctx.stroke()
+  }
+  ctx.beginPath()
+  ctx.arc(x, y, CELL * 0.38, 0, Math.PI * 2)
+  ctx.fillStyle = solid ? color : '#fff'
+  ctx.fill()
+  ctx.strokeStyle = color
+  ctx.lineWidth = 2
+  ctx.stroke()
+  ctx.fillStyle = solid ? '#fff' : color
+  ctx.font = `700 ${CELL * (letter.length > 1 ? 0.43 : 0.5)}px system-ui, sans-serif`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(letter, x, y + 1)
+  ctx.textBaseline = 'alphabetic'
+  if (health < 1) {
+    ctx.fillStyle = '#fff'
+    ctx.fillRect(x - CELL * 0.4, y + CELL * 0.36, CELL * 0.8, 4)
+    ctx.fillStyle = color
+    ctx.fillRect(x - CELL * 0.4, y + CELL * 0.36, CELL * 0.8 * health, 4)
+  }
+}
+
+function drawGrave(ctx: CanvasRenderingContext2D, p: Point): void {
+  ctx.strokeStyle = DARK
+  ctx.lineWidth = 4
+  ctx.beginPath()
+  ctx.moveTo((p.x + 0.5) * CELL, (p.y + 0.15) * CELL)
+  ctx.lineTo((p.x + 0.5) * CELL, (p.y + 0.9) * CELL)
+  ctx.moveTo((p.x + 0.25) * CELL, (p.y + 0.38) * CELL)
+  ctx.lineTo((p.x + 0.75) * CELL, (p.y + 0.38) * CELL)
+  ctx.stroke()
+}
+
+/** The mapmaker's sign for a door: a box across the gap, or its frame alone when open. */
+function drawDoor(ctx: CanvasRenderingContext2D, tiles: Tile[], x: number, y: number, open: boolean): void {
+  const upright = tiles[at(x, y - 1)] === 'wall' && tiles[at(x, y + 1)] === 'wall'
+  const [w, h] = upright ? [CELL * 0.34, CELL] : [CELL, CELL * 0.34]
+  const px = (x + 0.5) * CELL - w / 2
+  const py = (y + 0.5) * CELL - h / 2
+  ctx.fillStyle = INK
+  if (open) {
+    if (upright) {
+      ctx.fillRect(px, py, w, 4)
+      ctx.fillRect(px, py + h - 3, w, 4)
+    } else {
+      ctx.fillRect(px, py, 4, h)
+      ctx.fillRect(px + w - 3, py, 4, h)
+    }
+    return
+  }
+  ctx.fillStyle = '#fff'
+  ctx.fillRect(px, py, w, h)
+  ctx.strokeStyle = INK
+  ctx.lineWidth = 2.5
+  ctx.strokeRect(px + 1, py + 1, w - 1, h - 1)
+}
+
+/** Steps that narrow the way they lead. */
+function drawStairs(ctx: CanvasRenderingContext2D, px: number, py: number, down: boolean): void {
+  ctx.strokeStyle = INK
+  ctx.lineWidth = 2.5
+  ctx.beginPath()
+  for (let i = 0; i < 5; i++) {
+    const k = down ? i : 4 - i
+    const inset = 3 + k * 2.2
+    ctx.moveTo(px + inset, py + 4 + i * 5)
+    ctx.lineTo(px + CELL - inset, py + 4 + i * 5)
+  }
+  ctx.stroke()
+}
+
+function drawItem(ctx: CanvasRenderingContext2D, item: Item): void {
+  const x = (item.x + 0.5) * CELL
+  const y = (item.y + 0.5) * CELL
+  ctx.lineWidth = 1.5
+  ctx.strokeStyle = DARK
+  ctx.beginPath()
+  if (item.kind === 'gold') {
+    for (const [dx, dy] of [[-4, 3], [4, 3], [0, -3]]) {
+      ctx.moveTo(x + dx + 4, y + dy)
+      ctx.arc(x + dx, y + dy, 4, 0, Math.PI * 2)
+    }
+    ctx.fillStyle = '#e2b13c'
+  } else if (item.kind === 'potion' || item.kind === 'greater') {
+    ctx.moveTo(x - 2, y - 8)
+    ctx.lineTo(x + 2, y - 8)
+    ctx.lineTo(x + 2, y - 3)
+    ctx.arc(x, y + 3, 6, -Math.PI / 3, Math.PI * 1.33)
+    ctx.lineTo(x - 2, y - 8)
+    ctx.fillStyle = item.kind === 'greater' ? '#8c2fa3' : '#d0393f'
+  } else if (item.kind === 'armor') {
+    ctx.moveTo(x - 7, y - 7)
+    ctx.lineTo(x + 7, y - 7)
+    ctx.quadraticCurveTo(x + 7, y + 4, x, y + 9)
+    ctx.quadraticCurveTo(x - 7, y + 4, x - 7, y - 7)
+    ctx.fillStyle = '#8b98a5'
+  } else {
+    ctx.moveTo(x, y - 9)
+    ctx.lineTo(x + 2, y + 3)
+    ctx.lineTo(x + 6, y + 3)
+    ctx.lineTo(x + 6, y + 5)
+    ctx.lineTo(x + 1.5, y + 5)
+    ctx.lineTo(x + 1.5, y + 9)
+    ctx.lineTo(x - 1.5, y + 9)
+    ctx.lineTo(x - 1.5, y + 5)
+    ctx.lineTo(x - 6, y + 5)
+    ctx.lineTo(x - 6, y + 3)
+    ctx.lineTo(x - 2, y + 3)
+    ctx.closePath()
+    ctx.fillStyle = '#8b98a5'
+  }
+  ctx.fill()
+  ctx.stroke()
+}

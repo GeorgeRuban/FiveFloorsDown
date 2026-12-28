@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.local
+*.log
+.vscode/
+.idea/
+
+# Local reference copy of the SRD
+/Rules/
