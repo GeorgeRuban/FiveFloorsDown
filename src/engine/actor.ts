@@ -59,6 +59,8 @@ export class Actor implements Point {
   sneakUsed = false
   savageUsed = false
   cleaveUsed = false
+  /** The Resistance cantrip has helped this turn. */
+  resisted = false
   /** The Light weapon attacked with this turn, which allows an off-hand attack. */
   lightAttack: { id: string; thrown: boolean } | null = null
 
@@ -82,7 +84,7 @@ export class Actor implements Point {
   hidden = false
   /** The spell being concentrated on, by id. */
   concentration: string | null = null
-  /** Bless and Shield of Faith on it, and who is concentrating on each. */
+  /** Bless, Shield of Faith and Resistance on it, and who is concentrating on each. */
   wards = new Map<string, number>()
   /** Whether to cast Shield whenever it would stop a hit. */
   autoShield = true

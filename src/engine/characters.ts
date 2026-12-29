@@ -1,5 +1,5 @@
 /**
- * What the game needs to know about a character or monster. build.ts works it
+ * What the games need to know about a character or monster. build.ts works it
  * out from the choices made in creating a character; monsters.ts has the monsters.
  */
 import type { Dice } from './dice'
@@ -63,6 +63,8 @@ export interface Spell {
     | 'turnUndead'
     /** Heals up to half the Hit Point maximum. */
     | 'preserve'
+    /** Makes the dying Stable. */
+    | 'spare'
   /** What it covers, if more than one creature. Sizes in squares. */
   area?: { shape: 'cone' | 'cube' | 'burst'; size: number }
   /** Dice (or darts) added when cast with a level 2 slot, for level 1 spells. */
@@ -76,7 +78,7 @@ export interface Spell {
   save?: Ability
   /** Half damage on a successful save. */
   half?: boolean
-  rider?: 'edge' | 'slow' | 'noReactions' | 'push' | 'poison'
+  rider?: 'edge' | 'slow' | 'noReactions' | 'push' | 'poison' | 'noHealing'
   note?: string
   /** Sets the save DC, if not the character's spellcasting ability. */
   ability?: Ability

@@ -59,7 +59,8 @@ function help(game: Game): boolean {
       game.move(beside.reduce((a, b) => (b.feet < a.feet ? b : a)).p)
       return true
     }
-    const aid = game.options(null, h).find((o) => o.kind === 'firstAid')
+    const aids = game.options(null, h)
+    const aid = aids.find((o) => o.kind === 'spell' && o.spell.kind === 'spare') ?? aids.find((o) => o.kind === 'firstAid')
     if (aid && h.failures > 0) {
       game.perform(aid, null, h)
       return true

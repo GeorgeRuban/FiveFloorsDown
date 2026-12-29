@@ -5,7 +5,8 @@ import { type Build, PRESETS, goldFor, goldSpent } from '../engine/build'
 import { companionStep } from '../engine/companion'
 import { type Point, apart, at, canSee } from '../engine/floor'
 import { Game, MAX_PARTY, type Option, type PotionId, isBonus, isForFriend, isHarm, nameList } from '../engine/game'
-import { type PastRun, loadBuilds, loadPast, loadRun, saveBuilds, savePast, saveRun } from './saved'
+import { loadBuilds, saveBuilds } from './builds'
+import { type PastRun, loadPast, loadRun, savePast, saveRun } from './saved'
 
 /** A number to tell a monster from others of its kind in the same group, or empty if there are none. */
 export function numberOf(game: Game, m: Actor): string {

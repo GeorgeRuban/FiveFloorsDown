@@ -2,13 +2,13 @@
  * Creating a character by the 2024 rules (SRD 5.2.1), and working out what it
  * becomes at levels 2 and 3. A Build is the choices; problems() says what's
  * wrong with them at level 1, and makeCharacter() works out the character.
- * Choices with no bearing on fighting alone in a dungeon are left out.
+ * Choices with no bearing on fighting are left out.
  */
 import {
   ABILITIES, type Ability, type Character, type Giant, PROFICIENCY, type Spell, type Weapon, modifier,
 } from './characters'
 import { ARMOR, type ArmorKind, SHIELD_COST, WEAPONS, type WeaponItem } from './equipment'
-import { SPELLS, type SpellItem, type SpellList, spellItem } from './spells'
+import { SPELLS, type SpellItem, type SpellList, resistances, spellItem } from './spells'
 
 export type ClassName = 'Fighter' | 'Rogue' | 'Cleric' | 'Wizard'
 export type FeatId = 'alert' | 'savage-attacker' | 'magic-initiate-cleric' | 'magic-initiate-wizard'
@@ -136,12 +136,12 @@ export const SPECIES: Record<string, SpeciesInfo> = {
   elf: {
     name: 'Elf', speed: 30, note: 'depends on lineage', choice: 'Lineage',
     lineages: {
-      drow: { name: 'Drow', note: 'nothing that matters down here' },
+      drow: { name: 'Drow', note: 'nothing that matters here' },
       high: { name: 'High elf', note: 'a Wizard cantrip' },
       wood: { name: 'Wood elf', note: 'Speed 35 ft' },
     },
   },
-  gnome: { name: 'Gnome', speed: 30, small: true, note: 'nothing that matters down here' },
+  gnome: { name: 'Gnome', speed: 30, small: true, note: 'nothing that matters here' },
   goliath: {
     name: 'Goliath', speed: 35, note: 'Speed 35 ft and a giant’s boon', choice: 'Ancestry', also: ', twice between Long Rests; Speed 35 ft',
     lineages: {
@@ -352,6 +352,7 @@ export function makeCharacter(b: Build, level = 1, magic: Record<string, number>
 
   // Spells
   const spells: Spell[] = SPELLS.filter((s) => s.cast && known.has(s.id)).map((s) => ({ id: s.id, name: s.name, level: s.level, ...s.cast! }))
+  if (known.has('resistance')) spells.push(...resistances())
   const freeSpells = [...b.featSpells, ...(b.species === 'human' ? b.humanSpells : [])]
     .filter((id, i, all) => spellItem(id)?.level === 1 && id !== 'mage-armor' && all.indexOf(id) === i)
   const resist: string[] = []
@@ -500,7 +501,7 @@ export const PRESETS: Record<ClassName, Build> = {
     ...blank, id: 'cleric', name: 'Hilda Stonevow', className: 'Cleric', species: 'dwarf', background: 'acolyte',
     scores: { str: 13, dex: 12, con: 14, int: 8, wis: 15, cha: 10 }, plusTwo: 'wis', plusOne: 'cha',
     armor: 'chain-shirt', shield: true, weapons: { mace: 1 },
-    spells: ['sacred-flame', 'guiding-bolt', 'inflict-wounds', 'cure-wounds', 'shield-of-faith'], featSpells: ['healing-word'],
+    spells: ['sacred-flame', 'spare-the-dying', 'resistance', 'guiding-bolt', 'inflict-wounds', 'cure-wounds', 'shield-of-faith'], featSpells: ['healing-word'],
   },
   Wizard: {
     ...blank, id: 'wizard', name: 'Sylvaris Fenn', className: 'Wizard', species: 'elf', lineage: 'high', background: 'sage',

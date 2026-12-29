@@ -3,13 +3,13 @@ import { type Actor, Hero } from '../engine/actor'
 import { ABILITIES, modifier } from '../engine/characters'
 import { diceText, signed } from '../engine/dice'
 import { LEVEL_XP, MAX_LEVEL } from '../engine/game'
-import { spellItem } from '../engine/spells'
+import { RESISTANCE, spellItem, spellNames } from '../engine/spells'
 import Icon from './Icon'
 import { iconOf } from './icons'
 
 function conditions(a: Actor): string[] {
   const out: string[] = []
-  const spell = (id: string) => spellItem(id)?.name ?? id
+  const spell = (id: string) => spellItem(id)?.name ?? (id.startsWith(RESISTANCE) ? `Resistance: ${id.slice(RESISTANCE.length)}` : id)
   if (a instanceof Hero && a.hp === 0) out.push(a.dead ? 'Dead' : a.stable ? 'Stable' : `Dying: ${a.successes} saved, ${a.failures} failed`)
   if (a.prone) out.push('Prone')
   if (a.poisoned) out.push('Poisoned')
@@ -89,7 +89,7 @@ export default function HeroPanel({ session }: { session: Session }) {
         </table>
         <p>{c.armor}. Speed {c.speed} ft. Stealth {signed(c.stealth)}{c.noisy && ', with Disadvantage'}.</p>
         <p>{c.weapons.map((w) => `${w.name} ${diceText(w.dice, modifier(c.abilities[w.ability]) + (w.damageBonus ?? 0))}${w.mastery ? ` (${w.mastery})` : ''}`).join(', ')}.</p>
-        {c.spells.length > 0 && <p>Magic: {[...c.spells.map((s) => s.name), ...(c.shield ? ['Shield'] : [])].join(', ')}.</p>}
+        {c.spells.length > 0 && <p>Magic: {spellNames(c).join(', ')}.</p>}
         <ul>{c.traits.map((t) => <li key={t}>{t}</li>)}</ul>
       </details>
     </section>

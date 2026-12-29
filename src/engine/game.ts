@@ -18,7 +18,7 @@ import {
 } from './floor'
 import { MONSTERS } from './monsters'
 import { random } from './rng'
-import type { SpellItem } from './spells'
+import { RESISTANCE, type SpellItem } from './spells'
 
 /** Squares that Cloud's Jaunt and Misty Step reach. */
 const TELEPORT = 6
@@ -65,7 +65,7 @@ const CARE: Spell['kind'][] = ['heal', 'tempHp', 'aid', 'preserve']
 /** Whether an option can be used on a companion. */
 export const isForFriend = (o: Option): boolean =>
   o.kind === 'potion' || o.kind === 'greater' || o.kind === 'firstAid'
-  || (o.kind === 'spell' && (o.spell.kind === 'heal' || o.spell.kind === 'aid' || o.spell.kind === 'concentration'))
+  || (o.kind === 'spell' && (o.spell.kind === 'heal' || o.spell.kind === 'spare' || o.spell.kind === 'aid' || o.spell.kind === 'concentration'))
 /** Whether an option is worth using outside combat. */
 const isCare = (o: Option): boolean =>
   o.kind === 'secondWind' || o.kind === 'potion' || o.kind === 'greater' || (o.kind === 'spell' && CARE.includes(o.spell.kind))
@@ -901,7 +901,7 @@ export class Game {
       if (me.turned > 0) me.turned--
     }
     // These are limits per turn, anyone's turn.
-    for (const a of [...this.party, ...this.monsters]) a.sneakUsed = a.savageUsed = a.slotSpentThisTurn = a.cleaveUsed = false
+    for (const a of [...this.party, ...this.monsters]) a.sneakUsed = a.savageUsed = a.slotSpentThisTurn = a.cleaveUsed = a.resisted = false
     if (me instanceof Hero && me.hp === 0) this.clingToLife(me)
     else this.getUp(me)
   }
@@ -1112,17 +1112,25 @@ export class Game {
     if (spell.kind === 'preserve') return this.bloodied(me, spell).length > 0
     if (spell.kind === 'tempHp') return me.tempHp === 0
     if (spell.kind === 'aid') return this.helped(me, spell, friend).length > 0
+    if (spell.kind === 'spare') return friend instanceof Hero && friend.hp === 0 && !friend.stable && this.within(me, friend, spell.range)
+    // Only worth offering against what's here.
+    if (spell.id.startsWith(RESISTANCE) && !this.threatened(spell.type!)) return false
     if (spell.kind === 'concentration') return me.concentration !== spell.id && this.helped(me, spell, friend).length > 0
     if (spell.kind === 'teleport') return true
     if (spell.kind === 'turnUndead') return this.undeadNear(me, spell).length > 0
     return !!foe && apart(me, foe) * 5 <= spell.range
   }
 
-  /** Who Aid, Bless or Shield of Faith would help: the one chosen, and for the first two whoever else is nearest. */
+  /** Whether any enemy in sight does a type of damage. */
+  private threatened(type: string): boolean {
+    return this.inSight.some((m) => m.awake && m.character.weapons.some((w) => w.type === type || w.extra?.type === type))
+  }
+
+  /** Who Aid, Bless, Shield of Faith or Resistance would help: the one chosen, and for Aid and Bless whoever else is nearest. */
   helped(me: Actor, spell: Spell, friend: Actor): Actor[] {
     const aid = spell.kind === 'aid'
     const near = this.sideOf(me).filter((a) => this.within(me, a, spell.range) && (aid ? a.bonusHp === 0 : a.hp > 0 && !a.wards.has(spell.id)))
-    if (spell.id === 'shield-of-faith') return near.filter((a) => a === friend)
+    if (!aid && spell.id !== 'bless') return near.filter((a) => a === friend)
     const rank = (a: Actor) => (a === friend ? 0 : a.hp === 0 ? 1 : 2)
     const most = aid || me.hasFree(spell) ? 3 : 2 + me.slotFor(spell.level)
     return near.sort((a, b) => rank(a) - rank(b) || apart(me, a) - apart(me, b)).slice(0, most)
@@ -1601,6 +1609,10 @@ export class Game {
         for (const a of helped) a.wards.set(spell.id, me.id)
         this.log('info', casts + on, undefined, me)
         return
+      case 'spare':
+        this.log('info', `${casts} on ${friend.name}`, undefined, me)
+        this.stabilize(friend as Hero)
+        return
       case 'teleport':
         me.jaunting = true
         this.log('info', casts, undefined, me)
@@ -1714,6 +1726,13 @@ export class Game {
         less -= off
         return { ...p, amount: p.amount - off }
       })
+    }
+    const eased = foe.resisted ? undefined : dealt.find((p) => p.amount > 0 && foe.wards.has(RESISTANCE + p.type))
+    if (eased) {
+      foe.resisted = true
+      const less = Math.min(eased.amount, die(4))
+      dealt = dealt.map((p) => (p === eased ? { ...p, amount: p.amount - less } : p))
+      this.log('info', `Resistance takes ${less} off the ${eased.type} damage to ${foe.name}`, undefined, foe)
     }
     // Reductions come first, then Resistance and Vulnerability.
     const soaked = [...new Set(dealt.map((p) => soaks(foe, p.type)))]

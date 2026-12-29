@@ -38,17 +38,20 @@ const DEFAULT_SPELLS: Partial<Record<FeatId, string[]>> = {
 const defaultSpells = (feat: FeatId): string[] => DEFAULT_SPELLS[feat] ?? []
 
 /** Choosing up to so many cantrips and level 1 spells from a list. */
-function SpellPicker({ list, cantrips, prepared, chosen, onChange }: {
+function SpellPicker({ list, cantrips, prepared, chosen, others = [], duel, onChange }: {
   list: SpellList
   cantrips: number
   prepared: number
   chosen: string[]
+  /** Spells known some other way: there's no use in learning a cantrip twice. */
+  others?: string[]
+  duel?: boolean
   onChange: (ids: string[]) => void
 }) {
   const spells = spellsOn(list)
   return ([0, 1] as const).map((level) => {
-    const most = level === 0 ? cantrips : prepared
-    const here = spells.filter((s) => s.level === level)
+    const here = spells.filter((s) => s.level === level && (level > 0 || chosen.includes(s.id) || !others.includes(s.id)))
+    const most = Math.min(level === 0 ? cantrips : prepared, here.length)
     const count = here.filter((s) => chosen.includes(s.id)).length
     if (most === 0) return null
     return (
@@ -60,7 +63,7 @@ function SpellPicker({ list, cantrips, prepared, chosen, onChange }: {
             <label key={s.id}>
               <input type="checkbox" checked={on} disabled={!on && count >= most}
                 onChange={() => onChange(on ? chosen.filter((id) => id !== s.id) : [...chosen, s.id])} />
-              <span>{s.name} <small>{s.note}</small></span>
+              <span>{s.name} <small>{s.note}{duel && s.cast?.kind === 'spare' && ': no use in a duel'}</small></span>
             </label>
           )
         })}
@@ -69,8 +72,10 @@ function SpellPicker({ list, cantrips, prepared, chosen, onChange }: {
   })
 }
 
-export default function Creator({ start, onSave, onClose }: {
+export default function Creator({ start, duel, onSave, onClose }: {
   start: Build
+  /** It's for one-on-one fights, where some things have no use. */
+  duel?: boolean
   onSave: (b: Build) => void
   onClose: () => void
 }) {
@@ -219,7 +224,7 @@ export default function Creator({ start, onSave, onClose }: {
           </fieldset>
 
           <fieldset>
-            <legend>Equipment <small>{gold(Math.max(0, Math.round((goldFor(b) - goldSpent(b)) * 100) / 100))} of {goldFor(b)} left to take with you</small></legend>
+            <legend>Equipment <small>{gold(Math.max(0, Math.round((goldFor(b) - goldSpent(b)) * 100) / 100))} of {goldFor(b)} left{!duel && ' to take with you'}</small></legend>
             <div className="fields">
               {b.className === 'Fighter' && (
                 <label>Fighting Style
@@ -271,7 +276,7 @@ export default function Creator({ start, onSave, onClose }: {
                               <input type="checkbox" checked={mastered} disabled={!count || (!mastered && b.masteries.length >= cls.masteries)}
                                 aria-label={`Master ${w.name}: ${w.mastery}`}
                                 onChange={() => set({ masteries: mastered ? b.masteries.filter((m) => m !== w.id) : [...b.masteries, w.id] })} />
-                              {w.mastery}
+                              {w.mastery}{duel && w.mastery === 'Cleave' && <small> (no use in a duel)</small>}
                             </label>
                           </td>
                         )}
@@ -287,19 +292,19 @@ export default function Creator({ start, onSave, onClose }: {
             <fieldset>
               <legend>{b.className} spells</legend>
               <SpellPicker list={cls.spells.list} cantrips={cls.spells.cantrips} prepared={cls.spells.prepared}
-                chosen={b.spells} onChange={(spells) => set({ spells })} />
+                chosen={b.spells} duel={duel} onChange={(spells) => set({ spells })} />
             </fieldset>
           )}
           {feat.list && (
             <fieldset>
               <legend>{feat.name}, from {background.name}</legend>
-              <SpellPicker list={feat.list} cantrips={2} prepared={1} chosen={b.featSpells} onChange={(featSpells) => set({ featSpells })} />
+              <SpellPicker list={feat.list} cantrips={2} prepared={1} chosen={b.featSpells} others={b.spells} duel={duel} onChange={(featSpells) => set({ featSpells })} />
             </fieldset>
           )}
           {b.species === 'human' && humanList && (
             <fieldset>
               <legend>{FEATS[b.humanFeat!].name}, from Human</legend>
-              <SpellPicker list={humanList} cantrips={2} prepared={1} chosen={b.humanSpells} onChange={(humanSpells) => set({ humanSpells })} />
+              <SpellPicker list={humanList} cantrips={2} prepared={1} chosen={b.humanSpells} others={[...b.spells, ...b.featSpells]} duel={duel} onChange={(humanSpells) => set({ humanSpells })} />
             </fieldset>
           )}
         </div>

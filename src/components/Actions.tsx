@@ -34,7 +34,7 @@ function OptionButton({ session, option: o, index }: { session: Session; option:
     if (p.targets > 1) notes.push(`hits ${p.targets}`)
   }
   if (isForFriend(o) && game.living.length > 1) {
-    const on = o.kind === 'spell' && o.spell.kind !== 'heal' ? game.helped(me, o.spell, session.friend) : [session.friend]
+    const on = o.kind === 'spell' && (o.spell.kind === 'aid' || o.spell.kind === 'concentration') ? game.helped(me, o.spell, session.friend) : [session.friend]
     notes.push(`for ${nameList(on)}`)
   }
   const extra = o.kind === 'spell' ? o.spell.note : o.kind === 'weapon' ? !o.offhand && o.weapon.mastery : NOTES[o.kind]

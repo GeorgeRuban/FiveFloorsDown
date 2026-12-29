@@ -31,6 +31,11 @@ The game in progress is kept in the browser until it ends.
 `src/engine/companion.ts` fights for the heroes the computer plays, and `src/engine/bot.ts` plays whole games by itself,
 for the tests.
 
+The duel app, [D20 Combat](https://github.com/GeorgeRuban/DnDCombatApplet), uses `src/engine/build.ts` and what it
+needs, `src/app/builds.ts` and `src/components/Creator.tsx`, at a fixed version of this repository. Both keep characters
+in the same place, so a character made in one is there in the other. Anything new that a character can have should reach
+the duel app no later than this one, or the duel app will drop characters that have it.
+
 ## Where it departs from the rules
 
 - When nobody is left standing, the game is over; for a lone hero, 0 Hit Points means death. Otherwise the fallen make
@@ -44,6 +49,7 @@ for the tests.
   All of a spell's missiles or rays go at one target.
 - Spells that need Concentration end with the fight, and thrown weapons are gathered after it.
 - Aid and Bless go to whoever you pick and then whoever is nearest, and Divine Spark can heal the Cleric who uses it.
+- Resistance is offered only against damage that enemies in sight can do.
 - Subclasses are fixed: Champion, Thief, Life Domain and Evoker. Some of their features have no use here and are left out.
 - Hit Points at levels 2 and 3 use the average, not a roll.
 

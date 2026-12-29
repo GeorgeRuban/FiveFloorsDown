@@ -578,6 +578,29 @@ describe('a party', () => {
     }
   })
 
+  test('Spare the Dying steadies someone from 15 feet away, without a roll', () => {
+    const { game } = room([Cleric, Fighter], ['@..2..k'], (g) => {
+      g.party[1].hp = 0
+    })
+    rolls()
+    const o = game.options(null, game.party[1]).find((x) => x.kind === 'spell' && x.spell.id === 'spare-the-dying')!
+    game.perform(o, null, game.party[1])
+    expect(game.party[1].stable).toBe(true)
+  })
+
+  test('Resistance takes 1d4 off one type of damage, once a turn', () => {
+    const { game } = room([Cleric, Fighter], ['@2k'])
+    const friend = game.party[1]
+    const ids = game.options(null, friend).flatMap((o) => (o.kind === 'spell' && o.spell.kind === 'concentration' ? [o.spell.id] : []))
+    expect(ids).toEqual(['resistance-piercing', 'shield-of-faith']) // a kobold's dagger
+    game.perform(game.options(null, friend).find((o) => o.kind === 'spell' && o.spell.id === 'resistance-piercing')!, null, friend)
+    game.endTurn()
+    game.endTurn()
+    rolls([19, 20], [4, 4], [3, 4])
+    monsterTurn(game)
+    expect(friend.hp).toBe(12 - 6 + 3)
+  })
+
   test('three failures kill, and the others fight on', () => {
     const { game, me } = room([Fighter, Cleric], ['@.2.O'], (g) => {
       Object.assign(g.party[0], { hp: 0, failures: 1 })

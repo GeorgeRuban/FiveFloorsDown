@@ -1,4 +1,4 @@
-/** Cantrips and spells of levels 1 and 2 from SRD 5.2.1 that matter alone in a dungeon. */
+/** Cantrips and spells of levels 1 and 2 from SRD 5.2.1 that matter in a fight. */
 import type { Spell } from './characters'
 
 export type SpellList = 'Cleric' | 'Wizard'
@@ -22,6 +22,12 @@ export const SPELLS: SpellItem[] = [
     cast: { time: 'action', range: 60, kind: 'save', dice: [1, 8], type: 'radiant', save: 'dex' },
   },
   {
+    id: 'spare-the-dying', name: 'Spare the Dying', level: 0, lists: cleric, note: 'a dying companion becomes Stable, 15 ft',
+    cast: { time: 'action', range: 15, kind: 'spare', note: 'stops them dying, without a roll' },
+  },
+  // Cast once for each type of damage: see resistances().
+  { id: 'resistance', name: 'Resistance', level: 0, lists: cleric, note: '1d4 less damage of one type each turn, touch, Concentration' },
+  {
     id: 'fire-bolt', name: 'Fire Bolt', level: 0, lists: wizard, note: '1d10 fire, 120 ft',
     cast: { time: 'action', range: 120, kind: 'attack', dice: [1, 10], type: 'fire' },
   },
@@ -34,8 +40,8 @@ export const SPELLS: SpellItem[] = [
     cast: { time: 'action', range: 5, kind: 'attack', melee: true, dice: [1, 8], type: 'lightning', rider: 'noReactions', note: 'a hit stops Opportunity Attacks' },
   },
   {
-    id: 'chill-touch', name: 'Chill Touch', level: 0, lists: wizard, note: '1d10 necrotic, touch',
-    cast: { time: 'action', range: 5, kind: 'attack', melee: true, dice: [1, 10], type: 'necrotic' },
+    id: 'chill-touch', name: 'Chill Touch', level: 0, lists: wizard, note: '1d10 necrotic and stops healing, touch',
+    cast: { time: 'action', range: 5, kind: 'attack', melee: true, dice: [1, 10], type: 'necrotic', rider: 'noHealing', note: 'a hit stops healing' },
   },
   {
     id: 'poison-spray', name: 'Poison Spray', level: 0, lists: wizard, note: '1d12 poison, 30 ft',
@@ -114,4 +120,18 @@ export const SPELLS: SpellItem[] = [
   },
 ]
 
+/** Types of damage that the Resistance cantrip can be cast against. */
+const HURTS = ['acid', 'bludgeoning', 'cold', 'fire', 'lightning', 'necrotic', 'piercing', 'poison', 'radiant', 'slashing', 'thunder']
+export const RESISTANCE = 'resistance-'
+
+/** The Resistance cantrip, against each type of damage. */
+export const resistances = (): Spell[] => HURTS.map((type) => ({
+  id: RESISTANCE + type, name: `Resistance: ${type}`, level: 0, time: 'action', range: 5, kind: 'concentration', type,
+  note: '1d4 less such damage each turn, Concentration',
+}))
+
 export const spellItem = (id: string): SpellItem | undefined => SPELLS.find((s) => s.id === id)
+
+/** What a character can cast, by name, with Resistance only once. */
+export const spellNames = (c: { spells: Spell[]; shield?: boolean }): string[] =>
+  [...new Set(c.spells.map((s) => (s.id.startsWith(RESISTANCE) ? 'Resistance' : s.name))), ...(c.shield ? ['Shield'] : [])]
