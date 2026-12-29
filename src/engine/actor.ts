@@ -1,7 +1,16 @@
-/** Anyone in a fight: the hero or a monster, with what's happened to them. */
+/** Anyone in a fight: a hero or a monster, with what's happened to them. */
 import { type Ability, type Character, type Giant, PROFICIENCY, type Spell, type Weapon, modifier } from './characters'
+import { type Build, makeCharacter } from './build'
 import type { Point } from './floor'
 import type { MonsterKind } from './monsters'
+
+/** Advantage on the next attack against someone: for whoever made it, or for anyone. */
+export interface Opening {
+  by: number
+  anyone: boolean
+  /** Ends of that hero's turns until it's gone. */
+  turns: number
+}
 
 export class Actor implements Point {
   id: number
@@ -32,7 +41,7 @@ export class Actor implements Point {
   gold: MonsterKind['gold']
   shooter = false
   group = -1
-  /** Has noticed the hero. */
+  /** Has noticed the party. */
   awake = false
 
   // This turn
@@ -54,14 +63,14 @@ export class Actor implements Point {
   lightAttack: { id: string; thrown: boolean } | null = null
 
   // Conditions
-  /** Turns' ends (the hero's) in which the hero's next attack on it has Advantage. */
-  exposedTurns = 0
-  sapped = false
-  /** What has slowed it; each takes 10 feet off its Speed. */
-  slows = new Set<string>()
+  openings: Opening[] = []
+  /** Whose blows give its next attack Disadvantage, until their next turns. */
+  sappedBy = new Set<number>()
+  /** What has slowed it, and whose doing it was; each takes 10 feet off its Speed. */
+  slows = new Map<string, number>()
   prone = false
-  /** Turns' ends (the hero's) until the poison wears off, and who else keeps it Poisoned. */
-  poisonedTurns = 0
+  /** Ends of a hero's turns until that hero's poison wears off, and who else keeps it Poisoned. */
+  sickBy = new Map<number, number>()
   poisonedBy = new Set<number>()
   noReactions = false
   /** Rounds left of fleeing from Turn Undead. */
@@ -73,6 +82,8 @@ export class Actor implements Point {
   hidden = false
   /** The spell being concentrated on, by id. */
   concentration: string | null = null
+  /** Bless and Shield of Faith on it, and who is concentrating on each. */
+  wards = new Map<string, number>()
   /** Whether to cast Shield whenever it would stop a hit. */
   autoShield = true
 
@@ -114,7 +125,7 @@ export class Actor implements Point {
   }
 
   get ac(): number {
-    return this.character.ac + (this.shieldUp ? 5 : 0) + (this.concentration === 'shield-of-faith' ? 2 : 0)
+    return this.character.ac + (this.shieldUp ? 5 : 0) + (this.wards.has('shield-of-faith') ? 2 : 0)
   }
 
   get speed(): number {
@@ -131,17 +142,17 @@ export class Actor implements Point {
   }
 
   get blessed(): boolean {
-    return this.concentration === 'bless'
+    return this.wards.has('bless')
   }
 
   get poisoned(): boolean {
-    return this.poisonedTurns > 0 || this.poisonedBy.size > 0
+    return this.sickBy.size > 0 || this.poisonedBy.size > 0
   }
 
   /** Get up, if there's movement for it: half of Speed. */
   standUp(): number | null {
     const cost = Math.floor(this.speed / 2)
-    if (!this.prone || cost === 0 || cost > this.walkLeft) return null
+    if (!this.prone || this.hp === 0 || cost === 0 || cost > this.walkLeft) return null
     this.prone = false
     this.moved += cost
     return cost
@@ -181,7 +192,7 @@ export class Actor implements Point {
 
   get canShield(): boolean {
     const paid = this.freeSpells.has('shield') || (this.slotFor(1) > 0 && !this.slotSpentThisTurn)
-    return !!this.character.shield && this.autoShield && !this.shieldUp && !this.reactionUsed && paid
+    return this.hp > 0 && !!this.character.shield && this.autoShield && !this.shieldUp && !this.reactionUsed && paid
   }
 
   /** Whether it can make an Opportunity Attack. */
@@ -205,5 +216,44 @@ export class Actor implements Point {
     this.noReactions = this.shieldUp = this.jaunting = this.slotSpentThisTurn = false
     this.moved = this.dashes = 0
     this.lightAttack = null
+  }
+}
+
+/** One of the party, who keeps their own gear and gets stronger. */
+export class Hero extends Actor {
+  build: Build
+  /** Bonuses of magic weapons, by id, and of a wand. */
+  magic: Record<string, number> = {}
+  /** Has a shield, whether or not it's in use. */
+  ownsShield: boolean
+  /** Hit Dice not yet spent. */
+  hitDice = 1
+  /** Spells still to choose after gaining a level. */
+  newSpells = 0
+  /** Death Saving Throws. */
+  successes = 0
+  failures = 0
+  /** At 0 Hit Points, but no longer dying. */
+  stable = false
+  dead = false
+
+  constructor(id: number, build: Build) {
+    const own = structuredClone(build)
+    super(id, makeCharacter(own), true, { x: -1, y: -1 })
+    this.build = own
+    this.ownsShield = own.shield
+  }
+
+  /** Get Hit Points back, and with them consciousness. Returns how many. */
+  regain(amount: number): number {
+    const healed = Math.max(0, Math.min(amount, this.maxHp - this.hp))
+    if (healed > 0) this.clearSaves()
+    this.hp += healed
+    return healed
+  }
+
+  clearSaves(): void {
+    this.successes = this.failures = 0
+    this.stable = false
   }
 }

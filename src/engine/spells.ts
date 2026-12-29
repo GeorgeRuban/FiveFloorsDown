@@ -56,19 +56,19 @@ export const SPELLS: SpellItem[] = [
   },
   {
     id: 'cure-wounds', name: 'Cure Wounds', level: 1, lists: cleric, note: 'heal 2d8 + modifier',
-    cast: { time: 'action', range: 0, kind: 'heal', dice: [2, 8], up: 2 },
+    cast: { time: 'action', range: 5, kind: 'heal', dice: [2, 8], up: 2 },
   },
   {
     id: 'healing-word', name: 'Healing Word', level: 1, lists: cleric, note: 'heal 2d4 + modifier as a Bonus Action',
-    cast: { time: 'bonus', range: 0, kind: 'heal', dice: [2, 4], up: 2 },
+    cast: { time: 'bonus', range: 60, kind: 'heal', dice: [2, 4], up: 2 },
   },
   {
     id: 'shield-of-faith', name: 'Shield of Faith', level: 1, lists: cleric, note: '+2 AC as a Bonus Action, Concentration',
-    cast: { time: 'bonus', range: 0, kind: 'concentration', note: '+2 AC, Concentration' },
+    cast: { time: 'bonus', range: 60, kind: 'concentration', note: '+2 AC, Concentration' },
   },
   {
     id: 'bless', name: 'Bless', level: 1, lists: cleric, note: '+1d4 to attack rolls and saves, Concentration',
-    cast: { time: 'action', range: 0, kind: 'concentration', note: '+1d4 to attacks and saves, Concentration' },
+    cast: { time: 'action', range: 30, kind: 'concentration', note: '+1d4 to attacks and saves, Concentration' },
   },
   {
     id: 'magic-missile', name: 'Magic Missile', level: 1, lists: wizard, note: '3 × 1d4+1 force, never misses, 120 ft',
@@ -94,7 +94,7 @@ export const SPELLS: SpellItem[] = [
   { id: 'mage-armor', name: 'Mage Armor', level: 1, lists: wizard, note: 'AC 13 + Dexterity without armor, cast after each Long Rest' },
   {
     id: 'aid', name: 'Aid', level: 2, lists: cleric, note: '+5 HP and HP maximum until the next Long Rest',
-    cast: { time: 'action', range: 0, kind: 'aid', note: '+5 HP and maximum' },
+    cast: { time: 'action', range: 30, kind: 'aid', note: '+5 HP and maximum' },
   },
   {
     id: 'spiritual-weapon', name: 'Spiritual Weapon', level: 2, lists: cleric, note: 'attack for 1d8 + modifier force as a Bonus Action every turn, Concentration, 60 ft',

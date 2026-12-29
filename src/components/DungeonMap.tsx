@@ -59,11 +59,11 @@ export default function DungeonMap({ session }: { session: Session }) {
       pops.current.list = []
     }
     const known = tokens.current
-    const present = [game.hero, ...game.alive]
+    const present = [...game.living, ...game.alive]
     for (const id of [...known.keys()]) if (!present.some((a) => a.id === id)) known.delete(id)
     for (const a of present) {
       const t = known.get(a.id)
-      if (!t) known.set(a.id, { id: a.id, letter: a.kind ? MONSTERS[a.kind].letter + numberOf(game, a) : game.build.name.trim()[0].toUpperCase(), from: a, to: { x: a.x, y: a.y }, since: 0 })
+      if (!t) known.set(a.id, { id: a.id, letter: a.kind ? MONSTERS[a.kind].letter + numberOf(game, a) : a.name.trim()[0].toUpperCase(), from: a, to: { x: a.x, y: a.y }, since: 0 })
       else if (t.to.x !== a.x || t.to.y !== a.y) {
         t.from = still ? a : place(t, now)
         t.to = { x: a.x, y: a.y }
@@ -92,7 +92,7 @@ export default function DungeonMap({ session }: { session: Session }) {
 
   const squareAt = (e: React.PointerEvent | React.MouseEvent): Point | null => {
     const rect = canvas.current!.getBoundingClientRect()
-    const cam = camera(place(tokens.current.get(0)!, performance.now()), size)
+    const cam = camera(middle(game, tokens.current, performance.now()), size)
     const p = { x: Math.floor((e.clientX - rect.left + cam.x) / CELL), y: Math.floor((e.clientY - rect.top + cam.y) / CELL) }
     return inside(p.x, p.y) ? p : null
   }
@@ -102,7 +102,9 @@ export default function DungeonMap({ session }: { session: Session }) {
     if (!p || !game.herosTurn) return
     if (session.walking) return session.stop()
     const who = game.inSight.find((m) => m.x === p.x && m.y === p.y)
+    const friend = game.living.find((h) => h.x === p.x && h.y === p.y)
     if (who) session.aim(who.id)
+    else if (friend && game.living.length > 1) session.pick(friend.id)
     else session.goTo(p)
   }
 
@@ -135,6 +137,8 @@ function hint(game: Game, p: Point | null): string {
     const feet = `${apart(who, game.hero) * 5} ft`
     return who.awake ? `${`${who.name} ${numberOf(game, who)}`.trim()}, ${who.hp}/${who.maxHp} HP, AC ${who.ac}, ${feet}` : `${groupName([who])}, unaware, ${feet}`
   }
+  const friend = game.living.find((h) => h.x === p.x && h.y === p.y)
+  if (friend && game.party.length > 1) return `${friend.name}, ${friend.hp}/${friend.maxHp} HP, AC ${friend.ac}`
   const move = game.herosTurn ? game.moves.get(at(p.x, p.y)) : undefined
   if (move) return `Move ${move.feet} ft${move.risky ? ', provoking an Opportunity Attack' : ''}`
   const item = game.floor.items.find((i) => i.x === p.x && i.y === p.y)
@@ -148,7 +152,18 @@ function place(t: Token, now: number): Point {
   return { x: t.from.x + (t.to.x - t.from.x) * k, y: t.from.y + (t.to.y - t.from.y) * k }
 }
 
-/** The top left corner of the view, in pixels of the whole map: centred on the hero, but not past the edges. */
+/** What to keep in the middle: the leader, or in a fight the whole party, unless someone acting is far from it. */
+function middle(game: Game, tokens: Map<number, Token>, now: number): Point {
+  const { hero, standing } = game
+  const spot = (id: number): Point => (tokens.has(id) ? place(tokens.get(id)!, now) : game.party[id])
+  const me = spot(hero.id)
+  if (game.mode !== 'combat') return me
+  const all = standing.map((h) => spot(h.id))
+  const p = { x: all.reduce((n, a) => n + a.x, 0) / all.length, y: all.reduce((n, a) => n + a.y, 0) / all.length }
+  return game.herosTurn && apart(p, me) > 5 ? me : p
+}
+
+/** The top left corner of the view, in pixels of the whole map: centred on a point, but not past the edges. */
 function camera(p: Point, { w, h }: { w: number; h: number }): Point {
   const along = (middle: number, view: number, whole: number) =>
     view >= whole ? (whole - view) / 2 : Math.max(0, Math.min(whole - view, middle - view / 2))
@@ -161,8 +176,8 @@ function draw(
 ): void {
   const game = session.game!
   const { floor, hero } = game
-  const cam = camera(place(tokens.get(0)!, now), size)
-  const visible = visibleFrom(floor, hero)
+  const cam = camera(middle(game, tokens, now), size)
+  const visible = new Set(game.eyes.flatMap((h) => [...visibleFrom(floor, h)]))
   ctx.fillStyle = INK
   ctx.fillRect(0, 0, size.w, size.h)
   ctx.save()
@@ -208,9 +223,14 @@ function draw(
     const t = tokens.get(m.id)
     if (t) drawToken(ctx, place(t, now), t.letter, RED, m.awake, m.hp / m.maxHp, m === target)
   }
-  const me = tokens.get(0)!
-  if (hero.hp > 0) drawToken(ctx, place(me, now), me.letter, DARK, true, 1, false)
-  else drawGrave(ctx, hero)
+  const many = game.party.length > 1
+  for (const h of [...game.party].sort((a, b) => Number(a === hero) - Number(b === hero))) {
+    const t = tokens.get(h.id)
+    // The dead of earlier floors were left there.
+    if (h.dead ? h.x >= 0 : game.mode === 'dead') drawGrave(ctx, h)
+    // Hollow means fallen.
+    else if (t) drawToken(ctx, place(t, now), t.letter, DARK, h.hp > 0, many ? h.hp / h.maxHp : 1, many && h === hero && game.herosTurn, '#2f8fd0')
+  }
 
   ctx.textAlign = 'center'
   ctx.font = '700 15px system-ui, sans-serif'
@@ -231,11 +251,11 @@ function draw(
   ctx.restore()
 }
 
-function drawToken(ctx: CanvasRenderingContext2D, p: Point, letter: string, color: string, solid: boolean, health: number, chosen: boolean): void {
+function drawToken(ctx: CanvasRenderingContext2D, p: Point, letter: string, color: string, solid: boolean, health: number, chosen: boolean, ring = '#e09a10'): void {
   const x = (p.x + 0.5) * CELL
   const y = (p.y + 0.5) * CELL
   if (chosen) {
-    ctx.strokeStyle = '#e09a10'
+    ctx.strokeStyle = ring
     ctx.lineWidth = 3
     ctx.beginPath()
     ctx.arc(x, y, CELL * 0.49, 0, Math.PI * 2)

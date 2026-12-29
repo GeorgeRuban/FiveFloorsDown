@@ -2,10 +2,10 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Session } from './app/session'
 import Actions from './components/Actions'
 import DungeonMap from './components/DungeonMap'
-import HeroPanel, { FoePanel } from './components/HeroPanel'
+import HeroPanel, { FoePanel, PartyPanel } from './components/HeroPanel'
 import Log from './components/Log'
 import Title from './components/Title'
-import { withArticle } from './engine/game'
+import { nameList, withArticle } from './engine/game'
 
 const DIRECTIONS: Record<string, [number, number]> = {
   ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0],
@@ -47,6 +47,9 @@ function onKey(session: Session, e: KeyboardEvent): void {
       case 't':
         session.nextTarget()
         return true
+      case 'p':
+        session.pickNext()
+        return true
       case 'x':
         session.explore()
         return true
@@ -67,6 +70,8 @@ export default function App() {
   const [session] = useState(() => new Session())
   const version = useSyncExternalStore(session.subscribe, session.getVersion)
   const { game, delay } = session
+  const alone = game?.party.length === 1
+  const us = game ? nameList(game.party) : ''
 
   useEffect(() => {
     if (delay === null) return
@@ -86,11 +91,11 @@ export default function App() {
         <h1>Five Floors Down</h1>
         {game && (
           <p className="status" aria-live="polite">
-            Floor {game.depth}{game.mode === 'combat' && ` · Round ${game.round} · ${game.herosTurn ? 'Your turn' : `${game.actor.name}’s turn`}`}
+            Floor {game.depth}{game.mode === 'combat' && ` · Round ${game.round} · ${game.herosTurn && alone ? 'Your turn' : `${game.actor.name}’s turn`}`}
           </p>
         )}
         {game && !game.over && (
-          <button onClick={() => confirm(`Abandon ${game.build.name}? This descent will be lost.`) && session.leave()}>Abandon</button>
+          <button onClick={() => confirm(`Abandon ${us}? This descent will be lost.`) && session.leave()}>Abandon</button>
         )}
       </header>
 
@@ -101,17 +106,18 @@ export default function App() {
               <DungeonMap session={session} />
               {game.over ? (
                 <section className="actions ending" aria-live="polite">
-                  <h2>{game.mode === 'won' ? 'The ogre is dead' : `${game.build.name} is dead`}</h2>
+                  <h2>{game.mode === 'won' ? 'The last floor is yours' : alone ? `${us} is dead` : 'The party has fallen'}</h2>
                   <p>
                     {game.mode === 'won'
-                      ? `${game.build.name} climbs back into daylight at level ${game.level}, with ${game.gold} gold pieces and ${game.kills} kills.`
-                      : `Killed by ${withArticle(game.killer)} on floor ${game.depth}, at level ${game.level}, after ${game.kills} ${game.kills === 1 ? 'kill' : 'kills'}.`}
+                      ? `${nameList(game.living)} ${game.living.length > 1 ? 'climb' : 'climbs'} back into daylight at level ${game.level}, with ${game.gold} gold pieces and ${game.kills} kills.`
+                      : `${alone ? 'Killed' : 'Finished off'} by ${withArticle(game.killer)} on floor ${game.depth}, at level ${game.level}, after ${game.kills} ${game.kills === 1 ? 'kill' : 'kills'}.`}
                   </p>
-                  <button className="primary" onClick={() => session.leave()}>Choose another hero</button>
+                  <button className="primary" onClick={() => session.leave()}>Go down again</button>
                 </section>
               ) : <Actions session={session} />}
             </div>
             <div className="side">
+              <PartyPanel session={session} />
               <HeroPanel session={session} />
               <FoePanel session={session} />
               <Log game={game} />
@@ -120,6 +126,7 @@ export default function App() {
                 <p>
                   Arrows, numpad or <kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd> <kbd>y</kbd> <kbd>u</kbd> <kbd>b</kbd> <kbd>n</kbd> move, and attack
                   whoever is in the way. <kbd>1</kbd>–<kbd>9</kbd> choose an action, <kbd>t</kbd> the next target, <kbd>Space</kbd> ends the turn.
+                  {!alone && <> <kbd>p</kbd> picks the next companion: to lead, or in a fight to help.</>}
                 </p>
               </details>
             </div>

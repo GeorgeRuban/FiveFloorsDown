@@ -67,6 +67,19 @@ kbd {
 .turn-end { position: sticky; bottom: 0; padding: 0.5rem 0; background: var(--page); display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
 .ending { justify-items: start; }
 
+.cards .chosen { border-color: var(--blue); box-shadow: inset 0 0 0 2px var(--blue); }
+.setting-out { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; padding: 0.6rem 0; margin-bottom: 0.5rem; background: var(--page); }
+.helping [aria-pressed='true'] { border-color: var(--blue); box-shadow: inset 0 0 0 1px var(--blue); }
+.helping small { color: var(--muted); }
+.warning, .option .warning { color: var(--red); font-weight: 600; }
+.party ul { list-style: none; margin: 0.4rem 0 0; padding: 0; display: grid; gap: 0.35rem; }
+.party h2 .muted { font-size: 0.8rem; }
+.party button { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 0.15rem 0.5rem; text-align: left; padding: 0.3rem 0.6rem; }
+.party button.acting { border-left: 5px solid var(--blue); }
+.party [aria-pressed='true'] { border-color: var(--blue); }
+.party .bar, .party .warning { grid-column: 1 / -1; }
+.party .bar span { display: block; height: 100%; background: var(--side); transition: width 0.3s; }
+
 .hero { --side: var(--blue); }
 .foe { --side: var(--red); }
 .panel > p { margin-top: 0.25rem; overflow-wrap: anywhere; }

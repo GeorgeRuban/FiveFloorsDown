@@ -1,9 +1,9 @@
-/** The state behind the interface: the hero being played, and everyone waiting to be. */
-import type { Actor } from '../engine/actor'
+/** The state behind the interface: the party being played, and everyone waiting to be. */
+import type { Actor, Hero } from '../engine/actor'
 import { monsterTurn } from '../engine/ai'
 import { type Build, PRESETS, goldFor, goldSpent } from '../engine/build'
-import { type Point, apart, at } from '../engine/floor'
-import { Game, type Option, type PotionId, isBonus, isHarm } from '../engine/game'
+import { type Point, apart, at, canSee } from '../engine/floor'
+import { Game, MAX_PARTY, type Option, type PotionId, isBonus, isForFriend, isHarm, nameList } from '../engine/game'
 import { type PastRun, loadBuilds, loadPast, loadRun, saveBuilds, savePast, saveRun } from './saved'
 
 /** A number to tell a monster from others of its kind in the same group, or empty if there are none. */
@@ -23,7 +23,11 @@ export class Session {
   /** Whether the browser is keeping things. */
   saved = true
   game: Game | null = null
+  /** Ids of the characters picked to go down next. */
+  chosen: string[] = []
   private targetId: number | null = null
+  /** Whom each hero is helping, by id, if not themself. */
+  private friends = new Map<number, number>()
   private walk: { path: Point[]; exploring: boolean; alerts: number } | null = null
   private version = 0
   private listeners = new Set<() => void>()
@@ -66,20 +70,36 @@ export class Session {
 
   deleteBuild(id: string): void {
     this.builds = this.builds.filter((b) => b.id !== id)
+    this.chosen = this.chosen.filter((c) => c !== id)
     this.saved = saveBuilds(this.builds)
     this.changed(false)
   }
 
   // ---- the game ----
 
-  start(build: Build): void {
-    this.game = new Game(build, Math.floor(goldFor(build) - goldSpent(build)))
+  /** Take a character into the party, or out of it. */
+  choose(id: string): void {
+    if (this.chosen.includes(id)) this.chosen = this.chosen.filter((c) => c !== id)
+    else if (this.chosen.length < MAX_PARTY) this.chosen = [...this.chosen, id]
+    this.changed(false)
+  }
+
+  /** Who's going down, with the leader first. */
+  get party(): Build[] {
+    return this.chosen.flatMap((id) => this.roster.find((b) => b.id === id) ?? [])
+  }
+
+  start(): void {
+    const { party } = this
+    if (!party.length) return
+    this.game = new Game(party, party.reduce((sum, b) => sum + Math.floor(goldFor(b) - goldSpent(b)), 0))
     this.targetId = null
+    this.friends.clear()
     this.walk = null
     this.changed()
   }
 
-  /** Back to choosing a hero. An unfinished game is lost. */
+  /** Back to choosing a party. An unfinished game is lost. */
   leave(): void {
     this.game = null
     saveRun(null)
@@ -91,12 +111,46 @@ export class Session {
     const { game } = this
     if (!game || game.over) return null
     const seen = game.inSight
-    return seen.find((m) => m.id === this.targetId) ?? seen.find((m) => m.awake) ?? seen[0] ?? null
+    const plain = (m: Actor) => canSee(game.floor, game.hero, m)
+    return seen.find((m) => m.id === this.targetId) ?? seen.find((m) => m.awake && plain(m)) ?? seen.find((m) => m.awake) ?? seen[0] ?? null
+  }
+
+  /** Whom the hero is helping: a companion who was chosen, or else themself. */
+  get friend(): Hero {
+    const { hero, living } = this.game!
+    return living.find((h) => h.id === this.friends.get(hero.id)) ?? hero
+  }
+
+  help(id: number): void {
+    this.friends.set(this.game!.hero.id, id)
+    this.changed(false)
+  }
+
+  /** Whether anyone in the party could be helped now. */
+  get canHelp(): boolean {
+    const game = this.game!
+    return game.living.length > 1 && game.herosTurn && game.living.some((h) => h !== game.hero && game.options(null, h).some(isForFriend))
+  }
+
+  /** Pick a companion: to lead the way, or in a fight to be helped. */
+  pick(id: number): void {
+    const { game } = this
+    if (!game || !game.herosTurn) return
+    if (game.mode === 'combat') return this.help(id)
+    this.walk = null
+    this.act((g) => g.lead(id))
+  }
+
+  /** Pick whoever comes after the one picked now. */
+  pickNext(): void {
+    const { living, mode, hero } = this.game!
+    const now = mode === 'combat' ? this.friend : hero
+    this.pick(living[(living.indexOf(now) + 1) % living.length].id)
   }
 
   /** Options in the order they're shown, which is also the order of the number keys. */
   get options(): Option[] {
-    const options = this.game!.options(this.target)
+    const options = this.game!.options(this.target, this.friend)
     return [...options.filter((o) => !isBonus(o)), ...options.filter(isBonus)]
   }
 
@@ -118,15 +172,15 @@ export class Session {
     if (game.over) return
     change(game)
     if (game.over) {
-      const { build, level, depth, gold, killer } = game
-      this.past = [{ name: build.name, className: build.className, level, depth, gold, killer }, ...this.past].slice(0, MOST_PAST)
+      const { party, level, depth, gold, killer } = game
+      this.past = [{ name: nameList(party), className: party.length > 1 ? '' : party[0].character.className, level, depth, gold, killer }, ...this.past].slice(0, MOST_PAST)
       savePast(this.past)
     }
     this.changed()
   }
 
   perform(o: Option): void {
-    this.act((game) => game.perform(o, isHarm(o) ? this.target : null))
+    this.act((game) => game.perform(o, isHarm(o) ? this.target : null, this.friend))
   }
 
   endTurn(): void {
@@ -158,9 +212,9 @@ export class Session {
     this.act((game) => game.toggleShield())
   }
 
-  setAutoShield(on: boolean): void {
-    this.act((game) => {
-      game.hero.autoShield = on
+  setAutoShield(hero: Hero, on: boolean): void {
+    this.act(() => {
+      hero.autoShield = on
     })
   }
 
@@ -198,7 +252,8 @@ export class Session {
     this.walk = null
     const p = { x: game.hero.x + dx, y: game.hero.y + dy }
     const who = game.occupant(p.x, p.y)
-    if (who) {
+    if (who?.hero && game.mode === 'combat') return this.help(who.id)
+    if (who && !who.hero) {
       this.targetId = who.id
       if (!who.awake) return this.ambush()
       const o = game.options(who).find((x) => x.kind === 'weapon' && !x.thrown)

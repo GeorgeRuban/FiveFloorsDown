@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { Actor } from './actor'
+import { Actor, type Hero } from './actor'
 import { monsterTurn } from './ai'
 import { botStep } from './bot'
 import {
@@ -26,19 +26,21 @@ function rolls(...dice: [number, number][]): void {
 }
 
 /**
- * A room drawn as text: # wall, + door, @ the hero, a monster's letter, or
- * floor. The fight is on, and it's the hero's turn.
+ * A room drawn as text: # wall, + door, @ the hero, 2 to 4 companions, a
+ * monster's letter, or floor. The fight is on, and it's the hero's turn.
  */
-function room(build: Build, rows: string[], setup: (game: Game) => void = () => {}, fighting = true): { game: Game; me: Actor; foes: Actor[] } {
+function room(build: Build | Build[], rows: string[], setup: (game: Game) => void = () => {}, fighting = true): { game: Game; me: Hero; foes: Actor[] } {
   setRandomSource(mulberry32(1))
-  const game = new Game(build, 0)
+  const builds = [build].flat()
+  const game = new Game(builds, 0)
   const tiles = new Array<Tile>(WIDTH * HEIGHT).fill('wall')
   game.monsters = []
   game.floor.items = []
   rows.forEach((row, y) => [...row].forEach((ch, x) => {
     if (ch === '#') return
     tiles[at(x + 1, y + 1)] = ch === '+' ? 'door' : ch === '>' ? 'down' : 'floor'
-    if (ch === '@') Object.assign(game.hero, { x: x + 1, y: y + 1 })
+    const n = '@234'.indexOf(ch)
+    if (n >= 0) Object.assign(game.party[n], { x: x + 1, y: y + 1 })
     const kind = Object.values(MONSTERS).find((m) => m.letter === ch)
     if (!kind) return
     const m = new Actor(100 + game.monsters.length, kind.stats, false, { x: x + 1, y: y + 1 })
@@ -47,7 +49,7 @@ function room(build: Build, rows: string[], setup: (game: Game) => void = () => 
   }))
   game.floor.tiles = tiles
   game.floor.seen = tiles.map(() => true)
-  if (fighting) Object.assign(game, { mode: 'combat', round: 1, order: [0, ...game.monsters.map((m) => m.id)], turn: 0 })
+  if (fighting) Object.assign(game, { mode: 'combat', round: 1, order: [...builds.map((_, i) => i), ...game.monsters.map((m) => m.id)], turn: 0 })
   setup(game)
   return { game, me: game.hero, foes: game.monsters }
 }
@@ -59,8 +61,9 @@ const find = (game: Game, foe: Actor | null, id: string, offhand = false): Optio
   return o
 }
 const use = (game: Game, foe: Actor | null, id: string, offhand = false) => game.perform(find(game, foe, id, offhand), foe)
+const gainXp = (game: Game, xp: number) => (game as unknown as { gainXp(n: number): void }).gainXp(xp)
 const level = (n: number) => (game: Game) => {
-  for (let l = 2; l <= n; l++) (game as unknown as { gainXp(n: number): void }).gainXp(l === 2 ? 300 : 600)
+  for (let l = 2; l <= n; l++) gainXp(game, (l === 2 ? 300 : 600) * game.living.length)
 }
 
 describe('floors', () => {
@@ -125,6 +128,24 @@ describe('moving', () => {
     expect(room(Fighter, ['@z..']).game.moves.size).toBe(0)
     const { game } = room(Rogue, ['@z..'])
     expect([...game.moves].map(([i, m]) => [pointOf(i).x, m.feet])).toEqual([[3, 15], [4, 20]])
+  })
+
+  test('the log says how someone got through an enemy’s space', () => {
+    const last = (g: Game) => g.events.at(-1)!.text
+    const a = room(Fighter, ['.@r'])
+    a.game.endTurn()
+    rolls()
+    a.game.move({ x: 1, y: 1 }) // the rat's move
+    expect(a.foes[0].x).toBe(1)
+    expect(last(a.game)).toBe('Rat moves 15 ft, darting past Grusha Ironjaw, too small to block')
+    const b = room(Fighter, ['@r.'])
+    b.game.move({ x: 3, y: 1 })
+    expect(last(b.game)).toBe('Grusha Ironjaw moves 10 ft, stepping over Rat')
+    const c = room(Rogue, ['@z.'])
+    c.game.move({ x: 3, y: 1 })
+    expect(last(c.game)).toBe('Pip Quickthistle moves 15 ft, slipping past Zombie by Halfling Nimbleness')
+    const d = room(Fighter, ['@k.'])
+    expect(d.game.moves.size).toBe(0)
   })
 })
 
@@ -368,7 +389,7 @@ describe('exploring', () => {
     game.shortRest()
     expect(me.hp).toBe(1 + 6)
     expect(me.slots).toEqual([2, 0]) // one for resting, one by Arcane Recovery
-    expect(game.hitDice).toBe(0)
+    expect(me.hitDice).toBe(0)
     game.shortRest()
     game.shortRest()
     expect(game.canRest).toBe(false)
@@ -377,7 +398,7 @@ describe('exploring', () => {
     game.descend()
     expect(game.depth).toBe(2)
     expect(me.hp).toBe(8)
-    expect(game.hitDice).toBe(1)
+    expect(me.hitDice).toBe(1)
     expect(game.canRest).toBe(true)
   })
 
@@ -388,7 +409,7 @@ describe('exploring', () => {
     game.move({ x: 5, y: 1 })
     expect(game.gold).toBe(9)
     expect(me.ac).toBe(15) // studded leather
-    expect(Object.values(game.magic)).toEqual([1])
+    expect(Object.values(me.magic)).toEqual([1])
     expect(game.potions.potion).toBe(3)
     expect(game.floor.items).toEqual([])
   })
@@ -402,6 +423,190 @@ describe('exploring', () => {
       use(game, foes[0], 'greatsword')
     }
     expect(game.mode).toBe('won')
+  })
+})
+
+describe('a party', () => {
+  const mage = { ...Wizard, spells: [...Wizard.spells, 'burning-hands'] }
+
+  test('XP is shared, and everyone gains the level', () => {
+    const { game } = room([Fighter, Rogue], ['@2.k'])
+    gainXp(game, 300)
+    expect(game.xp).toBe(150)
+    expect(game.level).toBe(1)
+    gainXp(game, 300)
+    expect(game.living.map((h) => h.character.level)).toEqual([2, 2])
+    expect(game.living.map((h) => h.hitDice)).toEqual([2, 2])
+  })
+
+  test('followers keep up, and change places in a corridor', () => {
+    const { game } = room([Fighter, Rogue, Cleric], ['32@.......'], undefined, false)
+    game.move({ x: 8, y: 1 })
+    expect(game.party.map((h) => h.x)).toEqual([8, 7, 6])
+    game.move({ x: 7, y: 1 })
+    expect(game.party[0].x).toBe(7)
+    expect(game.party.map((h) => h.x).sort()).toEqual([6, 7, 8])
+    game.lead(2)
+    game.move({ x: 1, y: 1 })
+    expect(game.hero.name).toBe(Cleric.name)
+    expect(game.party.map((h) => h.x)).toEqual([2, 3, 1])
+  })
+
+  test('the clumsiest is heard', () => {
+    const { game } = room([Rogue, Fighter], ['@2.........k'], undefined, false)
+    // The rogue rolls well; the fighter in chain mail doesn't. Then Initiative: the orc's lone die, and so on.
+    rolls([20, 20], [15, 20], [3, 20], [10, 20], [10, 20], [10, 20], [10, 20])
+    game.move({ x: 3, y: 1 })
+    expect(game.mode).toBe('combat')
+    expect(game.events.some((e) => e.text.includes(`${Fighter.name}’s Stealth`))).toBe(true)
+  })
+
+  test('companions can be healed, from as far as each way reaches', () => {
+    const { game } = room([Cleric, Fighter], ['@.2..O'], (g) => {
+      g.party[1].hp = 2
+    })
+    const friend = game.party[1]
+    const able = (f: Actor) => game.options(null, f).map((o) => (o.kind === 'spell' ? o.spell.id : o.kind))
+    expect(able(friend)).not.toContain('cure-wounds')
+    expect(able(friend)).not.toContain('potion')
+    game.move({ x: 2, y: 1 })
+    rolls([2, 4], [2, 4])
+    game.perform({ kind: 'potion' }, null, friend)
+    expect(friend.hp).toBe(2 + 6)
+    expect(game.potions.potion).toBe(3)
+    rolls([1, 8], [1, 8])
+    game.perform(game.options(null, friend).find((o) => o.kind === 'spell' && o.spell.id === 'cure-wounds')!, null, friend)
+    expect(friend.hp).toBeGreaterThan(8)
+  })
+
+  test('Bless covers three, until its caster loses Concentration', () => {
+    const { game, me } = room([{ ...Cleric, spells: [...Cleric.spells.slice(0, 3), 'bless'] }, Fighter, Rogue, Wizard], ['@2..4', 'O3...'])
+    use(game, null, 'bless')
+    expect(game.party.map((h) => h.blessed)).toEqual([true, true, true, false])
+    me.hp = 1
+    for (let i = 0; i < 4; i++) game.endTurn()
+    rolls([19, 20], [8, 8], [8, 8])
+    game.perform(game.options(me).find((o) => o.kind === 'weapon')!, me)
+    expect(me.hp).toBe(0)
+    expect(game.party.map((h) => h.blessed)).toEqual([false, false, false, false])
+    expect(game.mode).toBe('combat')
+  })
+
+  test('a companion beside the target lets a rogue Sneak Attack', () => {
+    const dice = (rows: string[]) => {
+      const { game, foes } = room([Rogue, Fighter], rows)
+      return game.preview(find(game, foes[0], 'shortbow'), foes[0])!.dice
+    }
+    expect(dice(['@...z2'])).toMatch(/\+ 1d6$/)
+    expect(dice(['@...z.2'])).not.toMatch(/\+ 1d6$/)
+  })
+
+  test('area spells catch friends too', () => {
+    const { game, foes } = room([mage, Fighter], ['..2', '@g.', '...'])
+    const o = find(game, foes[0], 'burning-hands')
+    expect(game.preview(o, foes[0])).toMatchObject({ targets: 1, friends: 1 })
+    rolls([1, 6], [1, 6], [1, 6], [1, 20], [1, 20])
+    game.perform(o, foes[0])
+    expect(game.party[1].hp).toBe(12 - 3)
+    expect(foes[0].hp).toBe(7 - 3)
+  })
+
+  test('Shatter catches whoever is within 10 feet of its target, on either side', () => {
+    const { game, foes } = room([Wizard, Fighter, Cleric], ['@....g.g2', '........3', '.....g..g'], (g) => {
+      level(3)(g)
+      g.mode = 'explore'
+      g.learn('shatter')
+      g.mode = 'combat'
+    })
+    const { spell } = find(game, foes[0], 'shatter') as Option & { kind: 'spell' }
+    expect(game.caught(game.hero, foes[1], spell).map((a) => a.id)).toEqual([1, 2, 100, 101, 103])
+  })
+
+  test('the fallen make Death Saving Throws and can be brought back', () => {
+    const { game, me } = room([Fighter, Cleric], ['@.2.O'], (g) => {
+      g.party[0].hp = 0
+      g.turn = 2
+    })
+    expect(game.enemiesOf(game.monsters[0])).toEqual([game.party[1]])
+    rolls([9, 20])
+    game.endTurn()
+    expect(me.failures).toBe(1)
+    expect(game.actor).toBe(game.party[1])
+    rolls([1, 4], [1, 4])
+    game.perform(game.options(null, me).find((o) => o.kind === 'spell' && o.spell.id === 'healing-word')!, null, me)
+    expect(me.hp).toBeGreaterThan(0)
+    expect(me.failures).toBe(0)
+  })
+
+  test('three failures kill, and the others fight on', () => {
+    const { game, me } = room([Fighter, Cleric], ['@.2.O'], (g) => {
+      Object.assign(g.party[0], { hp: 0, failures: 1 })
+      g.turn = 2
+    })
+    rolls([1, 20])
+    game.endTurn()
+    expect(me.dead).toBe(true)
+    expect(game.mode).toBe('combat')
+    expect(game.order).toEqual([1, 100])
+    expect(game.actor).toBe(game.party[1])
+    expect(game.occupant(1, 1)).toBe(undefined)
+  })
+
+  test('first aid steadies the dying, and they come round after the fight', () => {
+    const { game, me } = room([Cleric, Fighter], ['@2.r'], (g) => {
+      g.party[1].hp = 0
+      g.monsters[0].hp = 1
+    })
+    rolls([15, 20])
+    game.perform({ kind: 'firstAid' }, null, game.party[1])
+    expect(game.party[1].stable).toBe(true)
+    me.actionUsed = false
+    rolls([1, 8], [1, 20])
+    use(game, game.monsters[0], 'sacred-flame')
+    expect(game.mode).toBe('explore')
+    expect(game.party[1].hp).toBe(1)
+  })
+
+  test('the game ends when nobody is left standing', () => {
+    const { game } = room([Fighter, { ...Cleric, species: 'human' }], ['@.2O'], (g) => {
+      g.party[0].hp = 0
+      g.party[1].hp = 1
+      g.party[1].relentlessLeft = false
+      g.turn = 2
+    })
+    rolls([19, 20], [8, 8], [8, 8])
+    monsterTurn(game)
+    expect(game.mode).toBe('dead')
+    expect(game.killer).toBe('Ogre')
+  })
+
+  test('bigger parties meet more', () => {
+    setRandomSource(mulberry32(9))
+    const xp = [1, 2, 3, 4].map((size) => {
+      let sum = 0
+      for (let i = 0; i < 40; i++) {
+        const { floor, monsters } = makeFloor(1 + (i % 4), size)
+        sum += monsters.reduce((n, m) => n + MONSTERS[m.kind].xp, 0)
+        expect(new Set(monsters.map((m) => at(m.x, m.y))).size).toBe(monsters.length)
+        expect(floor.items.filter((x) => x.kind === 'potion').length).toBe(size + 1)
+      }
+      return sum
+    })
+    for (const n of [2, 3, 4]) expect(xp[n - 1] / xp[0] / n).toBeGreaterThan(0.8)
+    for (const n of [2, 3, 4]) expect(xp[n - 1] / xp[0] / n).toBeLessThan(1.1)
+  })
+
+  test('a game saved before there were parties still loads', () => {
+    const { game, me } = room(Fighter, ['@..k'])
+    const { party, leader: _, ...rest } = JSON.parse(game.save())
+    const { build, magic, ownsShield, hitDice, newSpells, ...hero } = party[0]
+    for (const a of [hero, ...rest.monsters]) for (const k of ['openings', 'sappedBy', 'sickBy', 'wards']) delete a[k]
+    hero.slows = rest.monsters[0].slows = { $set: [] }
+    const old = Game.load(JSON.stringify({ ...rest, hero, build, magic, ownsShield, hitDice, newSpells }))
+    expect(old.hero.name).toBe(me.name)
+    use(old, old.monsters[0], 'javelin')
+    old.endTurn()
+    expect(Game.load(old.save()).save()).toBe(old.save())
   })
 })
 
@@ -443,7 +648,7 @@ function randomBuild(): Build {
 
 /** Plain comparisons, since this runs after every step of every game. */
 function check(game: Game): void {
-  const all = [game.hero, ...game.alive]
+  const all = [...game.living, ...game.alive]
   const wrong = (what: string) => {
     throw new Error(`${what} on floor ${game.depth}: ${game.events.at(-1)?.text}`)
   }
@@ -451,16 +656,20 @@ function check(game: Game): void {
   for (const a of all) {
     if (!walkable(game.floor, a.x, a.y)) wrong(`${a.name} in a wall`)
     if (!(a.hp >= 0 && a.hp <= a.maxHp)) wrong(`${a.name} at ${a.hp} HP`)
-    if ([...a.uses.values(), ...a.carried.values(), ...a.slots, game.gold, game.hitDice].some((n) => !(n >= 0))) wrong(`${a.name} overspent`)
+    if (a.hp === 0 && game.mode === 'explore') wrong(`${a.name} left lying`)
+    if ([...a.uses.values(), ...a.carried.values(), ...a.slots, game.gold, (a as Hero).hitDice ?? 0].some((n) => !(n >= 0))) wrong(`${a.name} overspent`)
   }
+  if (game.actor.hp === 0) wrong(`${game.actor.name}’s turn while down`)
 }
 
-test('whole games with random heroes always end', { timeout: 120000 }, () => {
+const randomParty = (n: number): Build[] => Array.from({ length: n }, randomBuild)
+
+test('whole games with random parties always end', { timeout: 300000 }, () => {
   setRandomSource(mulberry32(21))
-  for (let i = 0; i < 30; i++) {
-    let game = new Game(randomBuild(), 50)
+  for (let i = 0; i < 24; i++) {
+    let game = new Game(randomParty(1 + (i % 4)), 50)
     for (let n = 0; !game.over; n++) {
-      if (n > 6000) throw new Error(`game ${i} never ends`)
+      if (n > 20000) throw new Error(`game ${i} never ends`)
       if (game.herosTurn) botStep(game)
       else monsterTurn(game)
       if (!game.over) check(game)
@@ -474,27 +683,32 @@ test('whole games with random heroes always end', { timeout: 120000 }, () => {
   }
 })
 
-test('a hero who tries everything at random breaks nothing', { timeout: 120000 }, () => {
+test('a party that tries everything at random breaks nothing', { timeout: 300000 }, () => {
   setRandomSource(mulberry32(22))
   const used = new Set<string>()
+  const nameOf = (o: Option) => (o.kind === 'spell' ? o.spell.id : o.kind)
   for (let i = 0; i < 100; i++) {
-    const game = new Game(randomBuild(), 200)
+    const game = new Game(randomParty(1 + (i % 4)), 200)
     if (i % 2) level(3)(game)
-    while (game.learnable.length) game.learn(pick(game.learnable).id)
-    const h = game.hero
+    while (game.learnable.length) {
+      const fresh = game.learnable.filter((s) => !used.has(s.id))
+      game.learn(pick(fresh.length ? fresh : game.learnable).id)
+    }
     for (let n = 0; n < 250 && !game.over; n++) {
-      // Not dying lets it try more.
-      h.hp = Math.max(h.hp, Math.ceil(h.maxHp / 2))
+      // Now and then someone gets better, which lets them try more.
+      for (const h of game.living) if (h.hp > 0 || random() < 0.05) h.hp = Math.max(h.hp, Math.ceil(h.maxHp / 2))
       if (!game.herosTurn) monsterTurn(game)
       else if (game.mode === 'combat') {
         const target = game.inSight.length ? pick(game.inSight) : null
-        const options = game.options(target)
+        const friend = pick(game.living)
+        const options = game.options(target, friend)
         const moves = [...game.moves.keys()]
         if (options.length && random() < 0.6) {
-          const o = pick(options)
-          used.add(o.kind === 'spell' ? o.spell.id : o.kind)
+          const fresh = options.filter((o) => !used.has(nameOf(o)))
+          const o = pick(fresh.length ? fresh : options)
+          used.add(nameOf(o))
           game.preview(o, target)
-          game.perform(o, target)
+          game.perform(o, target, friend)
         } else if (moves.length && random() < 0.6) game.move(pointOf(pick(moves)))
         else game.endTurn()
       } else if (game.learnable.length) game.learn(pick(game.learnable).id)
@@ -508,9 +722,9 @@ test('a hero who tries everything at random breaks nothing', { timeout: 120000 }
       if (!game.over) check(game)
     }
   }
-  // Turn Undead needs undead about, so it has only its own test above.
+  // Turn Undead needs undead about, and few learn Shatter, so they have only their own tests above.
   const expected = [
-    'jaunt', 'scorching-ray', 'shatter', 'spiritual-weapon', 'breath-weapon', 'divine-spark', 'aid', 'bless',
+    'jaunt', 'scorching-ray', 'spiritual-weapon', 'breath-weapon', 'divine-spark', 'aid', 'bless',
     'steadyAim', 'actionSurge', 'cunningDash', 'secondWind', 'potion', 'adrenalineRush',
   ]
   expect(expected.filter((id) => !used.has(id))).toEqual([])

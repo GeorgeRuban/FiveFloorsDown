@@ -371,10 +371,10 @@ export function makeCharacter(b: Build, level = 1, magic: Record<string, number>
     const channel = { level: 0 as const, time: 'action' as const, pool: 'channel' }
     spells.push(
       { ...channel, id: 'divine-spark', name: 'Divine Spark', range: 30, kind: 'save', dice: [1, 8], type: 'radiant', save: 'con', half: true, addMod: true },
-      { ...channel, id: 'divine-spark-heal', name: 'Divine Spark (heal)', range: 0, kind: 'heal', dice: [1, 8] },
+      { ...channel, id: 'divine-spark-heal', name: 'Divine Spark (heal)', range: 30, kind: 'heal', dice: [1, 8] },
       { ...channel, id: 'turn-undead', name: 'Turn Undead', range: 30, kind: 'turnUndead', note: 'undead within 30 ft flee on a failed save' },
     )
-    if (level >= 3) spells.push({ ...channel, id: 'preserve-life', name: 'Preserve Life', range: 0, kind: 'preserve', note: `up to ${5 * level} HP, to half your maximum` })
+    if (level >= 3) spells.push({ ...channel, id: 'preserve-life', name: 'Preserve Life', range: 30, kind: 'preserve', note: `up to ${5 * level} HP, to half your maximum` })
   }
 
   const c: Character = {
@@ -410,7 +410,7 @@ export function makeCharacter(b: Build, level = 1, magic: Record<string, number>
   }
   if (b.className === 'Rogue') {
     c.sneakAttack = level >= 3 ? 2 : 1
-    traits.push(`Sneak Attack: +${c.sneakAttack}d6 damage once a turn when attacking with Advantage and a finesse or ranged weapon`)
+    traits.push(`Sneak Attack: +${c.sneakAttack}d6 damage once a turn with a finesse or ranged weapon, when attacking with Advantage or beside a companion`)
     if (level >= 2) {
       c.cunningAction = true
       traits.push('Cunning Action: Dash or Disengage as a Bonus Action')

@@ -1,11 +1,12 @@
 # Five Floors Down
 
 A roguelike in the browser that plays by the rules of Dungeons & Dragons (2024 rules, as in the System Reference
-Document 5.2.1). You go down alone through five generated floors to kill an ogre. Death is final.
+Document 5.2.1). Go down alone, or lead a party of up to four, through five generated floors to the ogres at the bottom.
+Death is final.
 
-Choose one of four ready-made characters or create your own. You explore freely; once monsters notice you, everyone
+Choose from four ready-made characters or create your own. You explore freely; once monsters notice you, everyone
 rolls Initiative and takes full D&D turns, with movement, an action, a Bonus Action and reactions. Killing monsters
-earns XP, up to level 3.
+earns XP, up to level 3. A bigger party meets more and tougher monsters, and finds more treasure.
 
 ## Playing
 
@@ -13,8 +14,10 @@ earns XP, up to level 3.
 - `x` explores until something turns up, `r` takes a Short Rest, `>` goes to the stairs and then down them.
 - In a fight, `1`–`9` choose an action, `t` changes target, `Space` ends the turn.
 - Monsters that haven't noticed you can be ambushed, or avoided.
+- With a party, you play everyone. Outside combat one of them leads and acts, and the others follow; click someone, or
+  press `p`, to change who. In a fight the same picks who gets your healing and other help.
 
-The game in progress is kept in the browser until your hero dies.
+The game in progress is kept in the browser until it ends.
 
 ## Running it
 
@@ -28,13 +31,17 @@ The game in progress is kept in the browser until your hero dies.
 
 ## Where it departs from the rules
 
-- Characters fight alone, so 0 Hit Points means death, with no death saving throws. Spellcasters get back one level 1
-  spell slot on a Short Rest.
+- When nobody is left standing, the game is over; for a lone hero, 0 Hit Points means death. Otherwise the fallen make
+  Death Saving Throws, monsters leave them alone, and any still alive come round with 1 Hit Point after the fight.
+- Spellcasters get back one level 1 spell slot on a Short Rest.
+- XP is split evenly among the living. Gold and potions are shared, and armor and weapons go to whoever gains most.
 - Each floor allows three Short Rests, and going down a floor counts as a Long Rest.
 - The dungeon is lit and everyone sees 60 feet. Large creatures take up one square.
-- Hiding isn't an action: Stealth is rolled when you first see monsters.
-- Your area spells don't hurt you, and all of a spell's missiles or rays go at one target.
+- Hiding isn't an action: everyone rolls Stealth when the party first sees monsters, and the lowest counts.
+- Your area spells don't hurt you, but they do hurt companions. They are centered on a target.
+  All of a spell's missiles or rays go at one target.
 - Spells that need Concentration end with the fight, and thrown weapons are gathered after it.
+- Aid and Bless go to whoever you pick and then whoever is nearest, and Divine Spark can heal the Cleric who uses it.
 - Subclasses are fixed: Champion, Thief, Life Domain and Evoker. Some of their features have no use here and are left out.
 - Hit Points at levels 2 and 3 use the average, not a roll.
 

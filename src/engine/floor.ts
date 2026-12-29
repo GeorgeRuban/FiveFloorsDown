@@ -1,6 +1,7 @@
 /** The dungeon: its floors, what can be seen on them, and what lives there. */
 import Digger from 'rot-js/lib/map/digger.js'
 import RNG from 'rot-js/lib/rng.js'
+import { MONSTERS } from './monsters'
 import { random } from './rng'
 
 export const FLOORS = 5
@@ -19,14 +20,14 @@ export type Tile = 'wall' | 'floor' | 'door' | 'open' | 'down' | 'up'
 export type Item = Point & (
   | { kind: 'gold'; amount: number }
   | { kind: 'potion' | 'greater' }
-  /** Something better than the hero has, worked out when it's found. */
+  /** Something better than the party has, worked out when it's found. */
   | { kind: 'armor' | 'weapon' }
 )
 
 export interface Floor {
   depth: number
   tiles: Tile[]
-  /** Squares the hero has seen. */
+  /** Squares the party has seen. */
   seen: boolean[]
   items: Item[]
   start: Point
@@ -108,7 +109,13 @@ const ENCOUNTERS: string[][][] = [
 ]
 /** Rooms with monsters on each floor. */
 const GROUPS = [6, 6, 6, 5, 2]
-const BOSS = ['ogre']
+/** Who holds the last floor, against a party of each size. */
+const BOSSES = [
+  ['ogre'],
+  ['ogre', 'hobgoblin', 'goblin'],
+  ['ogre', 'ogre', 'hobgoblin'],
+  ['ogre', 'ogre', 'hobgoblin', 'hobgoblin', 'hobgoblin'],
+]
 
 export interface NewMonster extends Point {
   kind: string
@@ -124,6 +131,22 @@ function shuffled<T>(from: readonly T[]): T[] {
     ;[out[i], out[j]] = [out[j], out[i]]
   }
   return out
+}
+
+const worth = (kinds: string[]): number => kinds.reduce((sum, k) => sum + MONSTERS[k].xp, 0)
+
+/** Monsters for a room: for a bigger party, as much XP for each of them as a lone hero would meet. */
+function encounter(depth: number, kinds: string[], size: number): string[] {
+  if (size === 1) return kinds
+  const from = [...ENCOUNTERS[depth - 1], ...(ENCOUNTERS[depth] ?? [])]
+  const out: string[] = []
+  for (let left = worth(kinds) * size; ;) {
+    const fits = from.filter((e) => worth(e) <= left && out.length + e.length <= size * 2)
+    if (!fits.length) return out.length ? out : kinds
+    const more = pick(fits)
+    out.push(...more)
+    left -= worth(more)
+  }
 }
 
 /** Steps from a point to everywhere that can be reached, by index. */
@@ -146,10 +169,13 @@ interface Room {
   squares: Point[]
 }
 
-export function makeFloor(depth: number): { floor: Floor; monsters: NewMonster[] } {
+/** A new floor, for a party of some size. */
+export function makeFloor(depth: number, size = 1): { floor: Floor; monsters: NewMonster[] } {
   for (;;) {
     RNG.setSeed(1 + Math.floor(random() * 2 ** 31))
-    const digger = new Digger(WIDTH, HEIGHT, { dugPercentage: 0.36, roomWidth: [4, 9], roomHeight: [3, 7], corridorLength: [2, 7] })
+    // A crowd needs room to fight.
+    const shape = size > 2 ? { roomWidth: [6, 11] as [number, number], roomHeight: [5, 8] as [number, number] } : { roomWidth: [4, 9] as [number, number], roomHeight: [3, 7] as [number, number] }
+    const digger = new Digger(WIDTH, HEIGHT, { dugPercentage: size > 2 ? 0.42 : 0.36, corridorLength: [2, 7], ...shape })
     const tiles: Tile[] = new Array<Tile>(WIDTH * HEIGHT).fill('wall')
     digger.create((x, y, wall) => {
       if (!wall) tiles[at(x, y)] = 'floor'
@@ -194,23 +220,25 @@ export function makeFloor(depth: number): { floor: Floor; monsters: NewMonster[]
     let kinds: string[][] = []
     guarded.forEach((room, group) => {
       if (kinds.length === 0) kinds = shuffled(ENCOUNTERS[depth - 1])
-      const names = boss && group === 0 ? BOSS : kinds.pop()!
-      for (const kind of names) {
-        const p = boss && group === 0 ? last.middle : spot(room)
+      const names = boss && group === 0 ? BOSSES[size - 1] : encounter(depth, kinds.pop()!, size)
+      names.forEach((kind, i) => {
+        const p = boss && group === 0 && i === 0 ? last.middle : spot(room)
         monsters.push({ kind, group, x: p.x, y: p.y })
-      }
+      })
     })
 
     // Things to find, most of them guarded.
     const place = (item: { kind: 'gold'; amount: number } | { kind: 'potion' | 'greater' | 'armor' | 'weapon' }) => {
-      const room = random() < 0.75 && lairs.length ? pick(lairs) : pick(rooms.slice(1))
+      const roomy = (r: Room) => r.squares.some((p) => !taken.has(at(p.x, p.y)))
+      const room = random() < 0.75 && lairs.some(roomy) ? pick(lairs.filter(roomy)) : pick(rooms.slice(1).filter(roomy))
       floor.items.push({ ...item, ...spot(room) })
     }
-    for (let i = 0; i < 3; i++) place({ kind: 'gold', amount: Math.ceil((5 + random() * 10) * depth) })
-    place({ kind: 'potion' })
-    place({ kind: 'potion' })
-    if (depth >= 4) place({ kind: 'greater' })
-    if (depth >= 2) place({ kind: depth % 2 ? 'armor' : 'weapon' })
+    for (let i = 0; i < 3; i++) place({ kind: 'gold', amount: Math.ceil((5 + random() * 10) * depth * size) })
+    for (let i = 0; i <= size; i++) place({ kind: 'potion' })
+    if (depth >= 4) for (let i = 0; i < size; i += 2) place({ kind: 'greater' })
+    for (let i = 0; i < size; i++) {
+      if (depth >= 2) place({ kind: depth % 2 ? 'armor' : 'weapon' })
+    }
     return { floor, monsters }
   }
 }

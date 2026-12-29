@@ -55,9 +55,10 @@ function read(key: string): string | null {
 export const saveRun = (text: string | null): boolean => write(RUN, text)
 export const loadRun = (): string | null => read(RUN)
 
-/** How an earlier hero got on. */
+/** How an earlier hero or party got on. */
 export interface PastRun {
   name: string
+  /** Empty for a party. */
   className: string
   level: number
   depth: number

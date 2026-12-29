@@ -3,16 +3,17 @@ import { download, newId, readFile } from '../app/saved'
 import type { Session } from '../app/session'
 import { type Build, PRESETS, makeCharacter } from '../engine/build'
 import { FLOORS } from '../engine/floor'
+import { MAX_PARTY } from '../engine/game'
 import Creator from './Creator'
 
 const ADVICE: Record<string, string> = {
-  Fighter: 'Hard to kill. The best place to start.',
-  Rogue: 'Sneaks well and strikes hard from surprise.',
-  Cleric: 'Heals, and turns the undead from level 2.',
-  Wizard: 'Fragile. The hardest way down.',
+  Fighter: 'Hard to kill. The best choice for going alone.',
+  Rogue: 'Strikes hard from surprise, or beside a companion.',
+  Cleric: 'Heals and protects the others, and turns the undead from level 2.',
+  Wizard: 'Fragile, but hits whole groups at once. Best kept behind someone.',
 }
 
-/** Choosing who goes down next. */
+/** Choosing who goes down next: one hero, or up to four together. */
 export default function Title({ session }: { session: Session }) {
   const [editing, setEditing] = useState<Build | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -29,14 +30,18 @@ export default function Title({ session }: { session: Session }) {
 
   const card = (b: Build, own: boolean) => {
     const c = makeCharacter(b)
+    const place = session.chosen.indexOf(b.id)
+    const full = place < 0 && session.chosen.length >= MAX_PARTY
     return (
-      <li key={b.id} className="panel">
+      <li key={b.id} className={`panel ${place >= 0 ? 'chosen' : ''}`}>
         <h3>{b.name}</h3>
         <p>{c.species} {c.className}, {c.background}</p>
         <p><b>{c.hp}</b> HP · <b>{c.ac}</b> AC · {c.weapons.map((w) => w.name).filter((n) => !n.startsWith('True')).join(', ')}</p>
         {!own && <p className="muted">{ADVICE[b.className]}</p>}
         <div className="card-buttons">
-          <button className="primary" onClick={() => session.start(b)} aria-label={`Enter the dungeon as ${b.name}`}>Enter the dungeon</button>
+          <button className={place >= 0 ? 'primary' : ''} aria-pressed={place >= 0} disabled={full} onClick={() => session.choose(b.id)} aria-label={`${b.name} goes down`}>
+            {place >= 0 ? '✓ Going' : full ? 'Party is full' : 'Choose'}
+          </button>
           {own && (
             <>
               <button onClick={() => setEditing(b)} aria-label={`Edit ${b.name}`}>Edit</button>
@@ -52,12 +57,19 @@ export default function Title({ session }: { session: Session }) {
   return (
     <>
       <p className="intro">
-        Choose a hero and go down alone. An ogre holds floor {FLOORS}. Every descent is different, and death is final.
+        Choose a hero to go down alone, or up to four to go together: the dungeon holds more for a bigger party. Ogres rule
+        floor {FLOORS}. Every descent is different, and death is final.
       </p>
       <ul className="cards">
         {Object.values(PRESETS).map((b) => card(b, false))}
         {session.builds.map((b) => card(b, true))}
       </ul>
+      <div className="setting-out">
+        <button className="primary" disabled={!session.party.length} onClick={() => session.start()}>Enter the dungeon</button>
+        <span className="muted">
+          {session.party.length ? `${session.party.map((b) => b.name).join(', ')}${session.party.length > 1 ? `. ${session.party[0].name} leads.` : ', alone'}` : 'Nobody chosen yet'}
+        </span>
+      </div>
       <div className="card-buttons">
         <button onClick={() => setEditing({ ...PRESETS.Fighter, id: newId(), name: '' })}>Create a character</button>
         <label className="file-button">
@@ -76,7 +88,7 @@ export default function Title({ session }: { session: Session }) {
           <ul>
             {session.past.map((p, i) => (
               <li key={i}>
-                <strong>{p.name}</strong>, level {p.level} {p.className}: {p.killer ? `killed on floor ${p.depth} by ${/^[AEIOU]/.test(p.killer) ? 'an' : 'a'} ${p.killer}` : 'slew the ogre and came home'}, with {p.gold} GP
+                <strong>{p.name}</strong>, level {p.level}{p.className && ` ${p.className}`}: {p.killer ? `killed on floor ${p.depth} by ${/^[AEIOU]/.test(p.killer) ? 'an' : 'a'} ${p.killer}` : 'won and came home'}, with {p.gold} GP
               </li>
             ))}
           </ul>

@@ -1,10 +1,10 @@
 /**
  * One descent into the dungeon, by the 2024 rules (SRD 5.2.1). Outside combat
- * the hero walks freely; once monsters notice, everyone rolls Initiative and
- * takes turns. The engine offers the current actor's legal options and carries
+ * one hero leads and the rest of the party follows; once monsters notice,
+ * everyone rolls Initiative and takes turns. The engine offers the current actor's legal options and carries
  * out the chosen one; who chooses (a player or ai.ts) is not its business.
  */
-import { Actor } from './actor'
+import { Actor, Hero, type Opening } from './actor'
 import { type Build, CLASSES, hitDieOf, makeCharacter, spellsOn } from './build'
 import { type Ability, type Character, PROFICIENCY, type Spell, type Weapon } from './characters'
 import {
@@ -14,7 +14,7 @@ import {
 import { ARMOR, WEAPONS } from './equipment'
 import {
   FLOORS, type Floor, HEIGHT, type Item, NEIGHBORS, type Point, WIDTH, apart, at, between, canSee, canStep, clearLine,
-  makeFloor, pointOf, visibleFrom, walkable,
+  makeFloor, pointOf, stepsFrom, visibleFrom, walkable,
 } from './floor'
 import { MONSTERS } from './monsters'
 import { random } from './rng'
@@ -22,6 +22,7 @@ import type { SpellItem } from './spells'
 
 /** Squares that Cloud's Jaunt and Misty Step reach. */
 const TELEPORT = 6
+export const MAX_PARTY = 4
 /** Short Rests allowed on each floor. */
 export const SHORT_RESTS = 3
 export const MAX_LEVEL = 3
@@ -43,13 +44,13 @@ export type Option =
   | {
     kind:
       | 'dash' | 'disengage' | 'dodge' | 'secondWind' | 'adrenalineRush' | 'jaunt' | 'cunningDash' | 'cunningDisengage'
-      | 'steadyAim' | 'actionSurge' | PotionId
+      | 'steadyAim' | 'actionSurge' | 'firstAid' | PotionId
   }
 
 type WeaponOption = Option & { kind: 'weapon' }
 
 /** Everything but weapons, spells and these is a Bonus Action. */
-const ACTIONS: Option['kind'][] = ['dash', 'disengage', 'dodge']
+const ACTIONS: Option['kind'][] = ['dash', 'disengage', 'dodge', 'firstAid']
 
 export const isBonus = (o: Option): boolean =>
   o.kind === 'weapon' ? o.offhand && !o.nick
@@ -61,6 +62,10 @@ const HARM: Spell['kind'][] = ['attack', 'rays', 'save', 'missiles', 'spirit']
 export const isHarm = (o: Option): boolean => o.kind === 'weapon' || (o.kind === 'spell' && HARM.includes(o.spell.kind))
 
 const CARE: Spell['kind'][] = ['heal', 'tempHp', 'aid', 'preserve']
+/** Whether an option can be used on a companion. */
+export const isForFriend = (o: Option): boolean =>
+  o.kind === 'potion' || o.kind === 'greater' || o.kind === 'firstAid'
+  || (o.kind === 'spell' && (o.spell.kind === 'heal' || o.spell.kind === 'aid' || o.spell.kind === 'concentration'))
 /** Whether an option is worth using outside combat. */
 const isCare = (o: Option): boolean =>
   o.kind === 'secondWind' || o.kind === 'potion' || o.kind === 'greater' || (o.kind === 'spell' && CARE.includes(o.spell.kind))
@@ -87,8 +92,9 @@ export interface Preview {
   edge: Edge
   /** The target takes less, or more, of this damage. */
   soak: number
-  /** How many enemies it reaches. */
+  /** How many enemies it reaches, and how many friends are in the way. */
   targets: number
+  friends: number
 }
 
 interface Damage {
@@ -114,48 +120,53 @@ interface Step {
   risky: boolean
 }
 
+/** Why someone could go through an enemy's space, for the log. */
+function howPast(me: Actor, other: Actor): string {
+  const a = me.character.size
+  const b = other.character.size
+  if (other.hp === 0) return `over the fallen ${other.name}`
+  if (other.turned > 0) return `past ${other.name}, too frightened to block`
+  if (b - a >= 2) return `darting past ${other.name}, too small to block`
+  if (b > a) return `slipping past ${other.name} by Halfling Nimbleness`
+  return b === 0 ? `stepping over ${other.name}` : `pushing past ${other.name}, too big to block`
+}
+
 export class Game {
-  build: Build
+  /** Everyone who came down, living or dead. Their ids are their places here. */
+  party: Hero[]
+  /** Who leads outside combat, by id. */
+  leader = 0
   level = 1
+  /** Experience, which is shared evenly: this is what each of them has. */
   xp = 0
   gold: number
-  potions: Record<PotionId, number> = { potion: 2, greater: 0 }
-  /** Bonuses of magic weapons, by id, and of a wand. */
-  magic: Record<string, number> = {}
-  /** Has a shield, whether or not it's in use. */
-  ownsShield: boolean
-  /** Hit Dice not yet spent. */
-  hitDice = 1
+  potions: Record<PotionId, number>
   /** Short Rests taken on this floor. */
   rests = 0
-  /** Spells still to choose after gaining a level. */
-  newSpells = 0
 
   floor!: Floor
-  hero: Actor
   monsters: Actor[] = []
   mode: 'explore' | 'combat' | 'dead' | 'won' = 'explore'
   /** Turn order, by actor id. */
   order: number[] = []
   turn = 0
   round = 0
-  private unseenRounds = 0
-  /** Groups the hero is sneaking past. */
+  private unseenTurns = 0
+  /** Groups the party is sneaking past. */
   unaware: number[] = []
   private met: number[] = []
   events: GameEvent[] = []
   private nextEvent = 1
-  private nextId = 1
+  private nextId = 10
   /** Counts the times something new came into view, so a walk can stop. */
   alerts = 0
   kills = 0
   killer = ''
 
-  constructor(build: Build, gold: number) {
-    this.build = structuredClone(build)
+  constructor(builds: Build[], gold: number) {
+    this.party = builds.map((b, i) => new Hero(i, b))
     this.gold = gold
-    this.ownsShield = build.shield
-    this.hero = new Actor(0, makeCharacter(this.build), true, { x: 0, y: 0 })
+    this.potions = { potion: 2 * builds.length, greater: 0 }
     this.enter(1)
   }
 
@@ -167,6 +178,30 @@ export class Game {
     return this.mode === 'dead' || this.mode === 'won'
   }
 
+  /** The party, but for the dead. */
+  get living(): Hero[] {
+    return this.party.filter((h) => !h.dead)
+  }
+
+  /** Those on their feet. */
+  get standing(): Hero[] {
+    return this.party.filter((h) => h.hp > 0)
+  }
+
+  /** Those who can see, or once everyone has fallen, whoever fell last. */
+  get eyes(): Hero[] {
+    return this.standing.length ? this.standing : this.living
+  }
+
+  /** Whoever the player is acting for: the hero whose turn it is, or else the leader. */
+  get hero(): Hero {
+    if (this.mode === 'combat') {
+      const actor = this.byId(this.order[this.turn])
+      if (actor instanceof Hero) return actor
+    }
+    return this.party[this.leader]
+  }
+
   get actor(): Actor {
     return this.mode === 'combat' ? this.byId(this.order[this.turn]) : this.hero
   }
@@ -175,35 +210,61 @@ export class Game {
     return !this.over && this.actor.hero
   }
 
+  /** What to call the party in the log. */
+  private get us(): string {
+    return this.living.length > 1 ? 'The party' : this.hero.name
+  }
+
   byId(id: number): Actor {
-    return id === 0 ? this.hero : this.monsters.find((m) => m.id === id)!
+    return this.party[id] ?? this.monsters.find((m) => m.id === id)!
   }
 
   get alive(): Actor[] {
     return this.monsters.filter((m) => m.hp > 0)
   }
 
-  /** Living monsters the hero can see. */
-  get inSight(): Actor[] {
-    return this.alive.filter((m) => canSee(this.floor, this.hero, m)).sort((a, b) => apart(a, this.hero) - apart(b, this.hero))
+  private sees(who: Actor[], m: Point): boolean {
+    return who.some((h) => canSee(this.floor, h, m))
   }
 
+  /** Living monsters the party can see, nearest first. */
+  get inSight(): Actor[] {
+    const { hero, eyes } = this
+    return this.alive.filter((m) => this.sees(eyes, m)).sort((a, b) => apart(a, hero) - apart(b, hero))
+  }
+
+  /** Whoever an actor would fight. Monsters leave the fallen alone. */
   enemiesOf(a: Actor): Actor[] {
-    return a.hero ? this.alive : this.hero.hp > 0 ? [this.hero] : []
+    return a.hero ? this.alive : this.standing
+  }
+
+  /** Everyone on an actor's side, itself included. */
+  private sideOf(a: Actor): Actor[] {
+    return a.hero ? this.living : this.alive
+  }
+
+  private get everyone(): Actor[] {
+    return [...this.living, ...this.alive]
   }
 
   occupant(x: number, y: number): Actor | undefined {
-    if (this.hero.x === x && this.hero.y === y) return this.hero
-    return this.monsters.find((m) => m.hp > 0 && m.x === x && m.y === y)
+    return this.everyone.find((a) => a.x === x && a.y === y)
+  }
+
+  /** Choose who goes first outside combat, and so who acts there. */
+  lead(id: number): void {
+    if (this.mode !== 'explore' || !this.living.some((h) => h.id === id)) throw new Error('Can’t lead now')
+    this.leader = id
   }
 
   // ---- the dungeon ----
 
   private enter(depth: number): void {
-    const { floor, monsters } = makeFloor(depth)
+    const { floor, monsters } = makeFloor(depth, this.living.length)
     this.floor = floor
-    this.hero.x = floor.start.x
-    this.hero.y = floor.start.y
+    this.monsters = []
+    for (const h of this.party) h.x = h.y = -1
+    for (const h of [this.hero, ...this.living.filter((x) => x !== this.hero)]) Object.assign(h, this.nearestFree(floor.start))
     this.monsters = monsters.map((m) => {
       const kind = MONSTERS[m.kind]
       const a = new Actor(this.nextId++, kind.stats, false, m)
@@ -218,18 +279,20 @@ export class Game {
     this.rests = 0
     this.unaware = []
     this.met = []
-    this.log('info', `${this.hero.name} steps onto floor ${depth}`)
+    this.log('info', `${this.us} ${this.living.length > 1 ? 'reaches' : 'steps onto'} floor ${depth}`)
     this.look()
   }
 
-  /** Mark what the hero can see. */
+  /** Mark what the party can see. */
   private look(): void {
-    for (const i of visibleFrom(this.floor, this.hero)) this.floor.seen[i] = true
+    for (const h of this.standing) for (const i of visibleFrom(this.floor, h)) this.floor.seen[i] = true
   }
 
-  /** Whether the stairs down are underfoot. */
+  /** Whether the stairs down are underfoot, and in a fight, whether everyone is close enough to go. */
   get atStairs(): boolean {
-    return !this.over && this.herosTurn && this.floor.tiles[at(this.hero.x, this.hero.y)] === 'down'
+    const { hero } = this
+    return !this.over && this.herosTurn && this.floor.tiles[at(hero.x, hero.y)] === 'down'
+      && (this.mode === 'explore' || this.living.every((h) => apart(h, hero) <= 1))
   }
 
   /** Go down, resting on the landing: a Long Rest. */
@@ -241,17 +304,19 @@ export class Game {
   }
 
   private longRest(): void {
-    const h = this.hero
-    h.bonusHp = 0
-    h.tempHp = 0
-    h.hp = h.maxHp
-    h.slots = [...h.character.slots]
-    h.freeSpells = new Set(h.character.freeSpells)
-    h.uses = new Map(Object.entries(h.character.pools))
-    h.inspired = h.character.inspired ?? false
-    h.relentlessLeft = h.character.relentless ?? false
-    this.hitDice = this.level
-    this.log('heal', `${h.name} takes a Long Rest on the stairs and feels fresh`)
+    for (const h of this.living) {
+      h.bonusHp = 0
+      h.tempHp = 0
+      h.hp = h.maxHp
+      h.clearSaves()
+      h.slots = [...h.character.slots]
+      h.freeSpells = new Set(h.character.freeSpells)
+      h.uses = new Map(Object.entries(h.character.pools))
+      h.inspired = h.character.inspired ?? false
+      h.relentlessLeft = h.character.relentless ?? false
+      h.hitDice = this.level
+    }
+    this.log('heal', `${this.us} takes a Long Rest on the stairs and feels fresh`)
   }
 
   get canRest(): boolean {
@@ -262,13 +327,16 @@ export class Game {
   shortRest(): void {
     if (!this.canRest) throw new Error('Can’t rest now')
     this.rests++
-    const h = this.hero
+    for (const h of this.living) this.restUp(h)
+  }
+
+  private restUp(h: Hero): void {
     const c = h.character
-    const sides = hitDieOf(this.build)
+    const sides = hitDieOf(h.build)
     const before = h.hp
     let spent = 0
-    while (this.hitDice > 0 && h.maxHp - h.hp >= Math.max(1, Math.floor(sides / 2) + h.mod('con') - 1)) {
-      this.hitDice--
+    while (h.hitDice > 0 && h.maxHp - h.hp >= Math.max(1, Math.floor(sides / 2) + h.mod('con') - 1)) {
+      h.hitDice--
       spent++
       h.hp = Math.min(h.maxHp, h.hp + Math.max(1, die(sides) + h.mod('con')))
     }
@@ -281,7 +349,7 @@ export class Game {
     restore('channel', 1)
     restore('actionSurge', 1)
     restore('rush', 9)
-    // A house rule, for casters with no party to protect them.
+    // A house rule, since there are few Long Rests to be had.
     if (h.slots[0] < c.slots[0]) {
       h.slots[0]++
       back.push('recovers a spell slot')
@@ -308,10 +376,9 @@ export class Game {
   // ---- getting stronger ----
 
   /** Work the character out again after a change, keeping what's been used. */
-  private rebuild(): void {
-    const h = this.hero
+  private rebuild(h: Hero): void {
     const old = h.character
-    const c = makeCharacter(this.build, this.level, this.magic)
+    const c = makeCharacter(h.build, this.level, h.magic)
     h.hp += Math.max(0, c.hp - old.hp)
     h.slots = [h.slots[0] + Math.max(0, c.slots[0] - old.slots[0]), h.slots[1] + Math.max(0, c.slots[1] - old.slots[1])]
     for (const [pool, n] of Object.entries(c.pools)) if (!(pool in old.pools)) h.uses.set(pool, n)
@@ -323,38 +390,54 @@ export class Game {
   }
 
   private gainXp(n: number): void {
-    this.xp += n
-    while (this.level < MAX_LEVEL && this.xp >= LEVEL_XP[this.level + 1]) {
+    this.xp += n / this.living.length
+    // Thirds don't add up exactly.
+    while (this.level < MAX_LEVEL && this.xp > LEVEL_XP[this.level + 1] - 0.001) {
       this.level++
-      this.hitDice++
-      this.rebuild()
-      if (CLASSES[this.build.className].spells) this.newSpells++
-      this.log('find', `${this.hero.name} reaches level ${this.level}!`, { ...this.spot(this.hero), text: 'Level up!' })
+      for (const h of this.living) {
+        h.hitDice++
+        const down = h.hp === 0
+        this.rebuild(h)
+        if (down) h.hp = 0
+        if (CLASSES[h.build.className].spells) h.newSpells++
+        this.log('find', `${h.name} reaches level ${this.level}!`, { ...this.spot(h), text: 'Level up!' })
+      }
     }
   }
 
-  /** Spells that could be learned with the new level. */
+  /** Who has a new spell to choose, if anyone. */
+  get learner(): Hero | null {
+    return this.living.find((h) => this.learnableBy(h).length > 0) ?? null
+  }
+
+  /** Spells that whoever's turn it is to choose could learn. */
   get learnable(): SpellItem[] {
-    const cls = CLASSES[this.build.className].spells
-    if (!cls || this.newSpells === 0) return []
-    const known = new Set([...this.build.spells, ...this.build.featSpells, ...this.build.humanSpells, ...this.hero.character.spells.map((s) => s.id)])
+    return this.learner ? this.learnableBy(this.learner) : []
+  }
+
+  private learnableBy(h: Hero): SpellItem[] {
+    const cls = CLASSES[h.build.className].spells
+    if (!cls || h.newSpells === 0) return []
+    const known = new Set([...h.build.spells, ...h.build.featSpells, ...h.build.humanSpells, ...h.character.spells.map((s) => s.id)])
     return spellsOn(cls.list).filter((s) => s.level > 0 && (s.level === 1 || this.level >= 3) && !known.has(s.id))
   }
 
   learn(id: string): void {
+    const h = this.learner
     const spell = this.learnable.find((s) => s.id === id)
-    if (!spell || this.mode === 'combat') throw new Error('Can’t learn that now')
-    this.build.spells.push(id)
-    this.newSpells--
-    this.rebuild()
-    this.log('find', `${this.hero.name} learns ${spell.name}`)
+    if (!h || !spell || this.mode === 'combat') throw new Error('Can’t learn that now')
+    h.build.spells.push(id)
+    h.newSpells--
+    this.rebuild(h)
+    this.log('find', `${h.name} learns ${spell.name}`)
   }
 
   /** Put the shield on, or away to use both hands. */
   toggleShield(): void {
-    if (this.mode !== 'explore' || !this.ownsShield) throw new Error('Can’t do that now')
-    this.build.shield = !this.build.shield
-    this.rebuild()
+    const { hero } = this
+    if (this.mode !== 'explore' || !hero.ownsShield) throw new Error('Can’t do that now')
+    hero.build.shield = !hero.build.shield
+    this.rebuild(hero)
   }
 
   buy(id: PotionId): void {
@@ -362,7 +445,7 @@ export class Game {
     if (this.gold < cost || this.mode !== 'explore' || this.floor.tiles[at(this.hero.x, this.hero.y)] !== 'up') throw new Error('Can’t buy that now')
     this.gold -= cost
     this.potions[id]++
-    this.log('find', `${this.hero.name} buys a ${name}`)
+    this.log('find', `${this.us} buys a ${name}`)
   }
 
   /** Whether the peddler who works the stairs is here. */
@@ -371,64 +454,85 @@ export class Game {
   }
 
   private pickUp(): void {
-    const { hero, floor } = this
-    const here = floor.items.filter((i) => i.x === hero.x && i.y === hero.y)
-    if (!here.length) return
-    floor.items = floor.items.filter((i) => !here.includes(i))
-    for (const item of here) this.gain(item)
+    for (const h of this.standing) {
+      const here = this.floor.items.filter((i) => i.x === h.x && i.y === h.y)
+      if (!here.length) continue
+      this.floor.items = this.floor.items.filter((i) => !here.includes(i))
+      for (const item of here) this.gain(item, h)
+    }
   }
 
-  private gain(item: Item): void {
-    const found = (what: string) => this.log('find', `${this.hero.name} finds ${what}`, { ...this.spot(this.hero), text: '★' })
+  private gain(item: Item, finder: Hero): void {
+    const found = (what: string) => this.log('find', `${finder.name} finds ${what}`, { ...this.spot(finder), text: '★' })
     if (item.kind === 'gold') {
       this.gold += item.amount
       found(`${item.amount} gold pieces`)
     } else if (item.kind === 'potion' || item.kind === 'greater') {
       this.potions[item.kind]++
       found(`a ${POTIONS[item.kind].name}`)
-    } else if (item.kind === 'armor') {
-      const better = this.betterArmor()
-      if (better) {
-        this.build.armor = better.id
-        this.rebuild()
-        found(`${better.name.toLowerCase()} and puts it on: AC ${this.hero.character.ac}`)
-      } else this.trinket(found)
-    } else this.gainWeapon(found)
+    } else if (!(item.kind === 'armor' ? this.gainArmor(finder, found) : this.gainWeapon(finder, found))) {
+      this.gold += 25
+      found('a jewel worth 25 gold pieces')
+    }
   }
 
-  private trinket(found: (what: string) => void): void {
-    this.gold += 25
-    found('a jewel worth 25 gold pieces')
+  /** The living, starting with whoever found something. */
+  private from(finder: Hero): Hero[] {
+    return [finder, ...this.living.filter((h) => h !== finder)]
   }
 
-  /** The next armor up that the hero can wear without slowing down, if any. */
-  private betterArmor(): { id: string; name: string } | null {
-    const now = this.hero.character
-    const kinds = CLASSES[this.build.className].armor
+  /** Better armor for whoever it helps most. Returns whether there is any. */
+  private gainArmor(finder: Hero, found: (what: string) => void): boolean {
+    const fits = this.from(finder)
+      .flatMap((h) => {
+        const a = this.betterArmor(h)
+        return a ? [{ h, a, more: a.ac - h.character.ac }] : []
+      })
+      .sort((x, y) => y.more - x.more)
+    if (!fits.length) return false
+    const { h, a } = fits[0]
+    h.build.armor = a.id
+    this.rebuild(h)
+    found(`${a.name.toLowerCase()} and ${h === finder ? 'puts it on' : `gives it to ${h.name}`}: AC ${h.character.ac}`)
+    return true
+  }
+
+  /** The next armor up that a hero can wear without slowing down, if any. */
+  private betterArmor(h: Hero): { id: string; name: string; ac: number } | null {
+    const now = h.character
+    const kinds = CLASSES[h.build.className].armor
     const better = ARMOR.filter((a) => kinds.includes(a.kind))
-      .map((a) => ({ a, c: makeCharacter({ ...this.build, armor: a.id }, this.level, this.magic) }))
+      .map((a) => ({ a, c: makeCharacter({ ...h.build, armor: a.id }, this.level, h.magic) }))
       .filter(({ c }) => c.ac > now.ac && c.speed >= now.speed)
       .sort((x, y) => x.c.ac - y.c.ac)
-    return better[0]?.a ?? null
+    return better[0] ? { id: better[0].a.id, name: better[0].a.name, ac: better[0].c.ac } : null
   }
 
-  private gainWeapon(found: (what: string) => void): void {
-    const { build, magic } = this
-    if (build.className === 'Wizard') {
-      if (magic.wand) return this.trinket(found)
-      magic.wand = 1
-      this.rebuild()
-      return found('a +1 Wand of the War Mage: +1 to hit with spells')
+  /** A magic weapon for whoever has the fewest and could use one. Returns whether anyone could. */
+  private gainWeapon(finder: Hero, found: (what: string) => void): boolean {
+    const got = (h: Hero) => Object.keys(h.magic).length
+    for (const h of this.from(finder).sort((a, b) => got(a) - got(b))) {
+      const { build, magic } = h
+      const goes = h === finder ? '' : ` and gives it to ${h.name}`
+      if (build.className === 'Wizard') {
+        if (magic.wand) continue
+        magic.wand = 1
+        this.rebuild(h)
+        found(`a +1 Wand of the War Mage${goes}: +1 to hit with spells`)
+        return true
+      }
+      // A better one of what the hero already fights with.
+      const all = WEAPONS.filter((w) => build.weapons[w.id] && !magic[w.id])
+      const own = all.filter((w) => !w.thrown)
+      const from = own.length ? own : all
+      if (!from.length) continue
+      const w = from[Math.floor(random() * from.length)]
+      magic[w.id] = 1
+      this.rebuild(h)
+      found(`a +1 ${w.name}${(build.weapons[w.id] ?? 1) > 1 ? ' for each one carried' : ''}${goes}`)
+      return true
     }
-    // A better one of what the hero already fights with.
-    const own = WEAPONS.filter((w) => build.weapons[w.id] && !w.thrown && !magic[w.id])
-    const all = WEAPONS.filter((w) => build.weapons[w.id] && !magic[w.id])
-    const from = own.length ? own : all
-    if (!from.length) return this.trinket(found)
-    const w = from[Math.floor(random() * from.length)]
-    magic[w.id] = 1
-    this.rebuild()
-    found(`a +1 ${w.name}${(build.weapons[w.id] ?? 1) > 1 ? ' for each one carried' : ''}`)
+    return false
   }
 
   // ---- moving ----
@@ -438,7 +542,8 @@ export class Game {
     const ally = me.hero === other.hero
     const a = me.character.size
     const b = other.character.size
-    const pass = this.mode === 'combat' && (ally || b === 0 || Math.abs(a - b) >= 2 || (!!me.character.nimble && b > a))
+    const helpless = other.hp === 0 || other.turned > 0
+    const pass = ally || (this.mode === 'combat' && (helpless || b === 0 || Math.abs(a - b) >= 2 || (!!me.character.nimble && b > a)))
     return { pass, slow: !ally && b !== 0 }
   }
 
@@ -449,13 +554,13 @@ export class Game {
       (e.hero || e.awake) && e.canReact && apart(e, from) <= 1 && apart(e, to) > 1 && clearLine(this.floor, e, from))
   }
 
-  /** Every square an actor could walk to, with the best way there. The hero only knows what's been seen. */
+  /** Every square an actor could walk to, with the best way there. Heroes only know what's been seen. */
   reach(me: Actor, feet: number): Map<number, Step> {
     const { floor } = this
     const start = at(me.x, me.y)
     const steps = new Map<number, Step>([[start, { cost: 0, weight: 0, from: -1, risky: false }]])
     const done = new Set<number>()
-    const taken = new Map([this.hero, ...this.alive].map((a) => [at(a.x, a.y), a]))
+    const taken = new Map(this.everyone.map((a) => [at(a.x, a.y), a]))
     // Squares waiting to be tried, in piles 5 feet apart.
     const piles: number[][] = [[start]]
     for (let n = 0; n < piles.length; n++) for (;;) {
@@ -491,7 +596,7 @@ export class Game {
     return steps
   }
 
-  /** The way for the hero to walk somewhere outside combat, or null if there's none known. */
+  /** The way for the leader to walk somewhere outside combat, or null if there's none known. */
   route(to: Point): Point[] | null {
     const steps = this.reach(this.hero, Infinity)
     return steps.has(at(to.x, to.y)) ? Game.path(steps, at(to.x, to.y)) : null
@@ -525,7 +630,7 @@ export class Game {
     return out
   }
 
-  /** Move the current actor in combat, or walk the hero outside it. Returns whether it got there. */
+  /** Move the current actor in combat, or lead the party outside it. Returns whether it got there. */
   move(to: Point): boolean {
     const me = this.actor
     const goal = at(to.x, to.y)
@@ -538,11 +643,15 @@ export class Game {
       return true
     }
     const steps = this.reach(me, this.mode === 'combat' ? me.movement : Infinity)
-    if (!steps.has(goal) || this.occupant(to.x, to.y)) throw new Error(`Can’t move to ${to.x}, ${to.y}`)
+    const who = this.occupant(to.x, to.y)
+    // Outside combat, a companion in the way changes places.
+    if (!steps.has(goal) || (who && (who === me || this.mode === 'combat' || !who.hero))) throw new Error(`Can’t move to ${to.x}, ${to.y}`)
     let feet = 0
+    let past: string[] = []
     const done = () => {
-      if (feet && this.round) this.log('move', `${me.name} moves ${feet} ft`, undefined, me)
+      if (feet && this.round) this.log('move', [`${me.name} moves ${feet} ft`, ...past].join(', '), undefined, me)
       feet = 0
+      past = []
     }
     for (const next of Game.path(steps, goal)) {
       const cost = steps.get(at(next.x, next.y))!.cost - steps.get(steps.get(at(next.x, next.y))!.from)!.cost
@@ -556,7 +665,8 @@ export class Game {
           this.log('info', `${e.name} makes an Opportunity Attack`, undefined, e)
           this.weaponAttack(e, me, strike)
           this.getUp(me)
-          if (this.over || me.hp === 0) return false
+          // Being struck down may have ended the fight, and brought them round.
+          if (me.hp === 0 || this.mode !== 'combat') return false
         }
         // A strike may have slowed the runner or knocked it down.
         if (cost > me.movement) {
@@ -567,8 +677,12 @@ export class Game {
       }
       me.moved += cost
       feet += cost
+      const left = this.spot(me)
       this.place(me, next)
-      const through = this.occupantsAt(next).length > 1
+      if (this.mode === 'explore') this.follow(left)
+      const others = this.occupantsAt(next).filter((a) => a !== me)
+      const through = others.length > 0
+      for (const other of others) if (other.hero !== me.hero) past.push(howPast(me, other))
       const fighting = this.mode
       if (this.arrive(me) && !through) {
         if (fighting === 'combat') done()
@@ -577,6 +691,29 @@ export class Game {
     }
     done()
     return true
+  }
+
+  /** Outside combat the others keep up with the leader, who has just left a square. */
+  private follow(left: Point): void {
+    const lead = this.hero
+    const others = this.living.filter((h) => h !== lead)
+    if (!others.length) return
+    const steps = stepsFrom(this.floor, lead)
+    const far = (p: Point) => steps.get(at(p.x, p.y)) ?? Infinity
+    for (const h of others) if (apart(h, lead) === 0) this.place(h, left)
+    others.sort((a, b) => far(a) - far(b))
+    for (const h of others) {
+      // Two steps at a time, so that stragglers catch up.
+      for (let i = 0; i < 2; i++) {
+        let best: Point | null = null
+        for (const [dx, dy] of NEIGHBORS) {
+          const p = { x: h.x + dx, y: h.y + dy }
+          if (canStep(this.floor, h, dx, dy) && far(p) < far(best ?? h) && !this.occupant(p.x, p.y)) best = p
+        }
+        if (!best) break
+        this.place(h, best)
+      }
+    }
   }
 
   /** The nearest place worth walking to: something to pick up, or the edge of what's been seen. */
@@ -604,7 +741,7 @@ export class Game {
   }
 
   private occupantsAt(p: Point): Actor[] {
-    return [this.hero, ...this.alive].filter((a) => a.x === p.x && a.y === p.y)
+    return this.everyone.filter((a) => a.x === p.x && a.y === p.y)
   }
 
   /** Nobody may stop in someone else's space. */
@@ -643,39 +780,38 @@ export class Game {
     return this.notice()
   }
 
-  /** Check whether monsters notice the hero. Returns whether anything happened. */
+  /** Check whether monsters notice the party. Returns whether anything happened. */
   private notice(): boolean {
     let news = false
     let alarmed = false
     let ambush = true
     for (const group of new Set(this.alive.filter((m) => !m.awake).map((m) => m.group))) {
       const members = this.alive.filter((m) => m.group === group)
-      const watching = members.filter((m) => canSee(this.floor, m, this.hero))
+      const watching = members.filter((m) => this.sees(this.standing, m))
       if (!watching.length) continue
       const names = groupName(members)
       if (!this.met.includes(group)) {
         this.met.push(group)
         news = true
-        const c = this.hero.character
-        const d20 = rollD20(c.noisy ? -1 : 0, this.hero.lucky)
-        const total = d20.value + c.stealth
         const best = Math.max(...members.map((m) => m.perception))
-        const check = `Stealth ${d20Text(d20)}${signed(c.stealth)} = ${total} vs ${best}`
+        // The clumsiest gives everyone away.
+        const { total, check } = this.standing.map((h) => this.stealth(h)).reduce((a, b) => (b.total < a.total ? b : a))
+        const how = `${check} vs ${best}`
         if (total >= best) {
           this.unaware.push(group)
-          this.log('info', `${this.hero.name} sees ${names}, unnoticed (${check})`)
+          this.log('info', `${this.us} sees ${names}, unnoticed (${how})`)
         } else {
-          this.log('info', `${names} ${members.length > 1 ? 'notice' : 'notices'} ${this.hero.name} (${check})`, undefined, members[0])
+          this.log('info', `${names} ${members.length > 1 ? 'notice' : 'notices'} ${this.living.length > 1 ? 'the party' : this.hero.name} (${how})`, undefined, members[0])
           this.wake(group)
           alarmed = true
           ambush = false
         }
       } else if (!this.unaware.includes(group)) {
-        // Lost the hero earlier, and now sees them again.
+        // Lost the party earlier, and now sees them again.
         this.wake(group)
         alarmed = true
         ambush = false
-      } else if (watching.some((m) => apart(m, this.hero) <= 2)) {
+      } else if (watching.some((m) => this.standing.some((h) => apart(m, h) <= 2))) {
         this.wake(group)
         alarmed = true
       }
@@ -683,6 +819,13 @@ export class Game {
     if (news || alarmed) this.alerts++
     if (alarmed) this.fight(ambush)
     return news || alarmed
+  }
+
+  private stealth(h: Hero): { total: number; check: string } {
+    const c = h.character
+    const d20 = rollD20(c.noisy ? -1 : 0, h.lucky)
+    const total = d20.value + c.stealth
+    return { total, check: `${this.living.length > 1 ? `${h.name}’s ` : ''}Stealth ${d20Text(d20)}${signed(c.stealth)} = ${total}` }
   }
 
   private wake(group: number): void {
@@ -711,12 +854,13 @@ export class Game {
     }
     this.mode = 'combat'
     this.round = 1
-    this.unseenRounds = 0
-    this.hero.refresh()
-    this.hero.hidden = ambush
-    this.rollInitiative(this.hero, this.hero.character.athlete ? 1 : 0)
+    this.unseenTurns = 0
+    for (const h of this.living) {
+      h.hidden = ambush
+      this.rollInitiative(h, h.character.athlete ? 1 : 0)
+    }
     for (const m of joining) this.rollInitiative(m, ambush ? -1 : 0)
-    this.sortOrder([0, ...joining.map((m) => m.id)])
+    this.sortOrder([...this.living.map((h) => h.id), ...joining.map((m) => m.id)])
     this.turn = 0
     this.log('info', `Initiative: ${this.order.map((id) => `${this.byId(id).name} ${this.byId(id).initiative}`).join(', ')}${ambush ? ' (surprise!)' : ''}`)
     this.startTurn()
@@ -738,19 +882,53 @@ export class Game {
     const me = this.actor
     me.refresh()
     if (me.hero) {
-      // What the hero did to enemies lasts until now.
+      // What a hero's blows did to enemies lasts until now.
       for (const m of this.monsters) {
-        m.sapped = false
-        m.slows.clear()
+        m.sappedBy.delete(me.id)
+        for (const [slow, by] of m.slows) if (by === me.id) m.slows.delete(slow)
       }
     } else {
-      this.hero.poisonedBy.delete(me.id)
-      if (canSee(this.floor, me, this.hero)) this.hero.hidden = false
+      for (const h of this.living) {
+        h.poisonedBy.delete(me.id)
+        if (canSee(this.floor, me, h)) h.hidden = false
+      }
       if (me.turned > 0) me.turned--
     }
     // These are limits per turn, anyone's turn.
-    for (const a of [this.hero, ...this.monsters]) a.sneakUsed = a.savageUsed = a.slotSpentThisTurn = a.cleaveUsed = false
-    this.getUp(me)
+    for (const a of [...this.party, ...this.monsters]) a.sneakUsed = a.savageUsed = a.slotSpentThisTurn = a.cleaveUsed = false
+    if (me instanceof Hero && me.hp === 0) this.clingToLife(me)
+    else this.getUp(me)
+  }
+
+  /** The turn of someone at 0 Hit Points: a Death Saving Throw, unless they're Stable. */
+  private clingToLife(h: Hero): void {
+    if (!h.stable) {
+      const d20 = rollD20(0, h.lucky).value
+      if (d20 === 20) {
+        h.regain(1)
+        this.log('heal', `${h.name} rolls a 20 on a Death Saving Throw and comes round with 1 HP`, { ...this.spot(h), text: '+1' })
+        this.getUp(h)
+        return
+      }
+      const total = d20 + (h.blessed ? die(4) : 0)
+      const saved = d20 > 1 && total >= 10
+      if (saved) h.successes++
+      else h.failures += d20 === 1 ? 2 : 1
+      this.log('info', `${h.name} ${saved ? 'succeeds on' : 'fails'} a Death Saving Throw (${total}): ${this.dying(h)}`, { ...this.spot(h), text: saved ? '✓' : '✗' }, h)
+      if (h.failures >= 3) return this.perish(h)
+      if (h.successes >= 3) this.stabilize(h)
+    }
+    this.endTurn()
+  }
+
+  private dying(h: Hero): string {
+    return `${Math.min(3, h.successes)} saved, ${Math.min(3, h.failures)} failed`
+  }
+
+  private stabilize(h: Hero): void {
+    h.clearSaves()
+    h.stable = true
+    this.log('heal', `${h.name} is Stable`, { ...this.spot(h), text: 'Stable' })
   }
 
   endTurn(): void {
@@ -759,12 +937,14 @@ export class Game {
     me.jaunting = false
     if (me.hero) {
       for (const m of this.monsters) {
-        m.exposedTurns = Math.max(0, m.exposedTurns - 1)
-        m.poisonedTurns = Math.max(0, m.poisonedTurns - 1)
+        m.openings = m.openings.filter((o) => o.by !== me.id || --o.turns > 0)
+        const sick = m.sickBy.get(me.id)
+        if (sick === 1) m.sickBy.delete(me.id)
+        else if (sick) m.sickBy.set(me.id, sick - 1)
       }
-      this.unseenRounds = this.alive.some((m) => m.awake && canSee(this.floor, m, this.hero)) ? 0 : this.unseenRounds + 1
-      if (this.unseenRounds >= LOST_AFTER) {
-        this.log('info', `${this.hero.name} has shaken them off`)
+      this.unseenTurns = this.alive.some((m) => m.awake && this.sees(this.living, m)) ? 0 : this.unseenTurns + 1
+      if (this.unseenTurns >= LOST_AFTER * this.living.length) {
+        this.log('info', `${this.us} has shaken them off`)
         this.endCombat(true)
         return
       }
@@ -786,66 +966,104 @@ export class Game {
     this.mode = 'explore'
     this.order = []
     this.turn = this.round = 0
-    const h = this.hero
-    h.refresh()
-    h.prone = h.sapped = h.hidden = false
-    h.concentration = null
-    h.poisonedBy.clear()
-    h.slows.clear()
-    if (settle) h.restock()
+    for (const h of this.living) {
+      h.refresh()
+      h.prone = h.hidden = false
+      h.sappedBy.clear()
+      h.concentration = null
+      h.wards.clear()
+      h.poisonedBy.clear()
+      h.slows.clear()
+      if (!settle) continue
+      h.restock()
+      // The others see to the fallen.
+      if (h.hp === 0) {
+        h.regain(1)
+        this.log('heal', `${h.name} comes round with 1 HP`, { ...this.spot(h), text: '+1' })
+      }
+    }
     for (const m of this.alive) {
       m.awake = false
       m.turned = 0
     }
   }
 
-  /** Take the dead out of the turn order, and stop if nobody's left. */
+  /** Take a dead monster out of the fight, and stop if nobody's left. */
   private fallen(who: Actor): void {
-    if (who.hero) {
-      this.mode = 'dead'
-      return
-    }
-    this.hero.poisonedBy.delete(who.id)
-    const i = this.order.indexOf(who.id)
-    const wasTurn = i === this.turn
-    if (i >= 0) {
-      this.order.splice(i, 1)
-      if (i < this.turn) this.turn--
-    }
-    if (who.kind === 'ogre') {
+    for (const h of this.party) h.poisonedBy.delete(who.id)
+    const wasTurn = this.leaveOrder(who)
+    if (who.kind === 'ogre' && !this.alive.some((m) => m.kind === 'ogre')) {
       this.mode = 'won'
       return
     }
     if (this.mode !== 'combat') return
-    if (!this.alive.some((m) => m.awake)) {
-      this.endCombat(true)
-    } else if (wasTurn) {
-      // Struck down on its own turn.
-      if (this.turn >= this.order.length) {
-        this.turn = 0
-        this.round++
-      }
-      this.startTurn()
+    if (!this.alive.some((m) => m.awake)) this.endCombat(true)
+    else if (wasTurn) this.startTurn()
+  }
+
+  /** Returns whether it was that actor's turn, which is now the next one's. */
+  private leaveOrder(who: Actor): boolean {
+    const i = this.order.indexOf(who.id)
+    if (i < 0) return false
+    const wasTurn = i === this.turn
+    this.order.splice(i, 1)
+    if (i < this.turn) this.turn--
+    if (this.turn >= this.order.length) {
+      this.turn = 0
+      this.round++
     }
+    return wasTurn
+  }
+
+  /** A hero reaches 0 Hit Points. The last one standing takes the party with them. */
+  private drop(h: Hero, me: Actor, outright: boolean): void {
+    this.stopConcentrating(h)
+    h.prone = true
+    h.hidden = h.jaunting = false
+    if (!this.standing.length) {
+      this.killer = me.name
+      this.log('down', `${h.name} falls to ${withArticle(me.name)} on floor ${this.depth}`, undefined, me)
+      this.mode = 'dead'
+    } else if (outright) this.perish(h)
+    else {
+      this.log('down', `${h.name} falls to ${me.hero ? me.name : withArticle(me.name)} and lies dying`, undefined, me)
+      this.stepAside(h)
+      if (this.actor === h) this.endTurn()
+    }
+  }
+
+  /** A hero dies for good, while others fight on. */
+  private perish(h: Hero): void {
+    h.dead = true
+    this.log('down', `${h.name} dies on floor ${this.depth}`, { ...this.spot(h), text: 'Dead' }, h)
+    if (this.leader === h.id) this.leader = this.standing[0].id
+    if (this.leaveOrder(h)) this.startTurn()
+  }
+
+  private stopConcentrating(a: Actor): void {
+    if (!a.concentration) return
+    for (const h of this.party) if (h.wards.get(a.concentration) === a.id) h.wards.delete(a.concentration)
+    a.concentration = null
   }
 
   // ---- what an actor may do ----
 
-  /** Everything the current actor could do, given who it's aiming at. */
-  options(foe: Actor | null): Option[] {
+  /** Everything the current actor could do, given who it's aiming at and who it's helping. */
+  options(foe: Actor | null, friend: Actor = this.actor): Option[] {
     if (this.over) return []
     const me = this.actor
-    const all = this.allOptions(me, foe && foe.hp > 0 && canSee(this.floor, me, foe) ? foe : null)
+    const all = this.allOptions(me, foe && foe.hp > 0 && canSee(this.floor, me, foe) ? foe : null, friend)
     return this.mode === 'combat' ? all : all.filter(isCare)
   }
 
-  private allOptions(me: Actor, foe: Actor | null): Option[] {
+  private allOptions(me: Actor, foe: Actor | null, friend: Actor): Option[] {
     const out: Option[] = []
     const c = me.character
     if (!me.actionUsed) {
       if (foe) for (const weapon of c.weapons) if (!(me.surged && weapon.trueStrike)) out.push(...this.weaponUses(me, foe, weapon, false))
-      if (!me.surged) for (const spell of c.spells) if (spell.time === 'action' && this.castable(me, foe, spell)) out.push({ kind: 'spell', spell })
+      if (!me.surged) for (const spell of c.spells) if (spell.time === 'action' && this.castable(me, foe, spell, friend)) out.push({ kind: 'spell', spell })
       out.push({ kind: 'dash' }, { kind: 'disengage' }, { kind: 'dodge' })
+      if (friend instanceof Hero && friend !== me && friend.hp === 0 && !friend.stable && this.within(me, friend, 5)) out.push({ kind: 'firstAid' })
     } else if (me.left('actionSurge') > 0) out.push({ kind: 'actionSurge' })
     if (foe && me.lightAttack && !c.offHandFull) {
       for (const weapon of c.weapons) {
@@ -858,8 +1076,8 @@ export class Game {
       }
     }
     if (!me.bonusUsed) {
-      for (const spell of c.spells) if (spell.time === 'bonus' && this.castable(me, foe, spell)) out.push({ kind: 'spell', spell })
-      if (me.hero && me.hp < me.maxHp) for (const kind of ['potion', 'greater'] as const) if (this.potions[kind] > 0) out.push({ kind })
+      for (const spell of c.spells) if (spell.time === 'bonus' && this.castable(me, foe, spell, friend)) out.push({ kind: 'spell', spell })
+      if (me.hero && friend.hp < friend.maxHp && this.within(me, friend, 5)) for (const kind of ['potion', 'greater'] as const) if (this.potions[kind] > 0) out.push({ kind })
       if (me.left('secondWind') > 0 && me.hp < me.maxHp) out.push({ kind: 'secondWind' })
       if (me.left('rush') > 0) out.push({ kind: 'adrenalineRush' })
       if (me.hasBoon('cloud')) out.push({ kind: 'jaunt' })
@@ -878,29 +1096,49 @@ export class Game {
     return []
   }
 
-  private castable(me: Actor, foe: Actor | null, spell: Spell): boolean {
+  private within(me: Actor, other: Actor, feet: number): boolean {
+    return me === other || (apart(me, other) * 5 <= feet && canSee(this.floor, me, other))
+  }
+
+  private castable(me: Actor, foe: Actor | null, spell: Spell, friend: Actor): boolean {
     if (!me.canPayFor(spell)) return false
-    if (spell.kind === 'heal') return me.hp < me.maxHp
-    if (spell.kind === 'preserve') return me.hp < Math.floor(me.maxHp / 2)
+    if (spell.kind === 'heal') return friend.hp < friend.maxHp && this.within(me, friend, spell.range)
+    if (spell.kind === 'preserve') return this.bloodied(me, spell).length > 0
     if (spell.kind === 'tempHp') return me.tempHp === 0
-    if (spell.kind === 'aid') return me.bonusHp === 0
-    if (spell.kind === 'concentration') return me.concentration !== spell.id
+    if (spell.kind === 'aid') return this.helped(me, spell, friend).length > 0
+    if (spell.kind === 'concentration') return me.concentration !== spell.id && this.helped(me, spell, friend).length > 0
     if (spell.kind === 'teleport') return true
     if (spell.kind === 'turnUndead') return this.undeadNear(me, spell).length > 0
     return !!foe && apart(me, foe) * 5 <= spell.range
+  }
+
+  /** Who Aid, Bless or Shield of Faith would help: the one chosen, and for the first two whoever else is nearest. */
+  helped(me: Actor, spell: Spell, friend: Actor): Actor[] {
+    const aid = spell.kind === 'aid'
+    const near = this.sideOf(me).filter((a) => this.within(me, a, spell.range) && (aid ? a.bonusHp === 0 : a.hp > 0 && !a.wards.has(spell.id)))
+    if (spell.id === 'shield-of-faith') return near.filter((a) => a === friend)
+    const rank = (a: Actor) => (a === friend ? 0 : a.hp === 0 ? 1 : 2)
+    const most = aid || me.hasFree(spell) ? 3 : 2 + me.slotFor(spell.level)
+    return near.sort((a, b) => rank(a) - rank(b) || apart(me, a) - apart(me, b)).slice(0, most)
+  }
+
+  /** Whom Preserve Life could heal: those with less than half their Hit Points. */
+  private bloodied(me: Actor, spell: Spell): Hero[] {
+    return this.living.filter((h) => h.hp < Math.floor(h.maxHp / 2) && this.within(me, h, spell.range))
   }
 
   private undeadNear(me: Actor, spell: Spell): Actor[] {
     return this.alive.filter((m) => m.character.undead && m.awake && m.turned === 0 && apart(me, m) * 5 <= spell.range && canSee(this.floor, me, m))
   }
 
-  /** Everyone an area spell aimed at a target would catch. The caster places it to spare themself. */
+  /** Everyone an area spell aimed at a target would catch, friends too. The caster places it to spare themself. */
   caught(me: Actor, foe: Actor, spell: Spell): Actor[] {
     if (!spell.area) return [foe]
     const { shape, size } = spell.area
     const [dx, dy] = [foe.x - me.x, foe.y - me.y]
     const len = Math.hypot(dx, dy)
-    return this.enemiesOf(me).filter((m) => {
+    // Friends come first, since the fight is over once the last enemy dies.
+    return [...this.sideOf(me).filter((a) => a !== me), ...this.enemiesOf(me)].filter((m) => {
       if (m === foe) return true
       if (shape === 'burst') return Math.hypot(m.x - foe.x, m.y - foe.y) < size + 0.5 && clearLine(this.floor, foe, m)
       const [mx, my] = [m.x - me.x, m.y - me.y]
@@ -917,16 +1155,16 @@ export class Game {
   private edgeFor(me: Actor, foe: Actor, ranged: boolean, feet: number, weapon?: Weapon): Edge {
     const close = feet <= 5
     const ally = !!me.character.packTactics && this.alive.some((m) => m !== me && m.awake && m.turned === 0 && apart(m, foe) <= 1)
-    const good = (me.hero && foe.exposedTurns > 0) || (foe.prone && close) || me.hidden || me.aiming || ally || foe.turned > 0
+    const good = isOpen(foe, me) || (foe.prone && close) || me.hidden || me.aiming || ally || foe.turned > 0
     const hemmed = ranged && this.enemiesOf(me).some((e) => (e.hero || e.awake) && e.turned === 0 && apart(e, me) <= 1)
-    const bad = foe.dodging || me.sapped || me.prone || me.poisoned || !!weapon?.clumsy || (foe.prone && !close)
+    const bad = foe.dodging || me.sappedBy.size > 0 || me.prone || me.poisoned || !!weapon?.clumsy || (foe.prone && !close)
       || hemmed || feet > (weapon?.range && ranged ? weapon.range[0] : Infinity)
     return good === bad ? 0 : good ? 1 : -1
   }
 
   /** Half Cover from a creature in the way. */
   private coverFor(me: Actor, foe: Actor): number {
-    return between(me, foe).some((p) => this.occupant(p.x, p.y)) ? 2 : 0
+    return between(me, foe).some((p) => (this.occupant(p.x, p.y)?.hp ?? 0) > 0) ? 2 : 0
   }
 
   private weaponRoll(me: Actor, foe: Actor, o: WeaponOption): AttackRoll {
@@ -942,7 +1180,7 @@ export class Game {
     const bonus = me.spellMod + PROFICIENCY + (me.character.spellBonus ?? 0)
     // Spiritual Weapon strikes from beside its target.
     if (spell.kind === 'spirit') {
-      return { name: spell.name, bonus, edge: foe.prone || foe.exposedTurns > 0 ? 1 : 0, cover: 0, critOn: 20 }
+      return { name: spell.name, bonus, edge: foe.prone || isOpen(foe, me) ? 1 : 0, cover: 0, critOn: 20 }
     }
     return {
       name: spell.name, bonus, edge: this.edgeFor(me, foe, !spell.melee, apart(me, foe) * 5),
@@ -965,7 +1203,7 @@ export class Game {
 
   /** The odds and average result of an option for the current actor, or null if it does no harm or healing. */
   preview(o: Option, foe: Actor | null, me = this.actor): Preview | null {
-    const sure = (average: number, dice: string): Preview => ({ chance: 1, average, dice, edge: 0, soak: 1, targets: 1 })
+    const sure = (average: number, dice: string): Preview => ({ chance: 1, average, dice, edge: 0, soak: 1, targets: 1, friends: 0 })
     if (o.kind === 'secondWind') return sure(5.5 + me.character.level, diceText([1, 10], me.character.level))
     if (o.kind === 'potion' || o.kind === 'greater') {
       const p = POTIONS[o.kind]
@@ -984,14 +1222,14 @@ export class Game {
       const chance = this.chanceToHit(me, foe, r)
       const crit = Math.min(chance, critChance(r.edge, me.lucky, r.critOn))
       const savage = me.character.savageAttacker && !me.savageUsed
-      const sneak = this.sneaks(me, weapon, r.edge)
+      const sneak = this.sneaks(me, foe, weapon, r.edge)
       const base = diceOf(o)
       const soak = soaks(foe, weapon.type)
       const main = (savage ? averageBestOfTwo(base, weapon.minDie) : averageOf(base, weapon.minDie)) + sneak * 3.5
       const extra = weapon.extra && (!weapon.extra.onEdge || r.edge > 0) ? averageOf(weapon.extra.dice) * soaks(foe, weapon.extra.type) : 0
       const graze = weapon.mastery === 'Graze' ? Math.max(0, me.mod(weapon.ability)) : 0
       return {
-        chance, edge: r.edge, soak, targets: 1, dice: diceText(base, mod) + (sneak ? ` + ${sneak}d6` : ''),
+        chance, edge: r.edge, soak, targets: 1, friends: 0, dice: diceText(base, mod) + (sneak ? ` + ${sneak}d6` : ''),
         average: chance * (soak * (main + mod) + extra + this.averageBoon(me, foe)) + crit * (soak * main + extra) + (1 - chance) * graze * soak,
       }
     }
@@ -1007,10 +1245,11 @@ export class Game {
       return { ...sure(darts * 3.5 * soak, `${darts} × 1d4+1`), soak }
     }
     if (spell.kind === 'save') {
-      const targets = this.caught(me, foe, spell)
+      const caught = this.caught(me, foe, spell)
+      const targets = caught.filter((a) => a.hero !== me.hero)
       const chanceOf = (m: Actor) => saveFailChance(m.saveBonus(spell.save!), me.dcOf(spell), this.saveEdge(m, spell.save!), m.lucky)
       return {
-        chance: chanceOf(foe), dice: diceText(dice, mod), edge: 0, soak, targets: targets.length,
+        chance: chanceOf(foe), dice: diceText(dice, mod), edge: 0, soak, targets: targets.length, friends: caught.length - targets.length,
         average: targets.reduce((sum, m) => {
           const p = chanceOf(m)
           return sum + average * soaks(m, spell.type) * (p + (1 - p) * (spell.half ? 0.5 : weak))
@@ -1022,7 +1261,7 @@ export class Game {
     const crit = critChance(r.edge, me.lucky)
     const rays = spell.kind === 'rays' ? 3 : 1
     return {
-      chance, dice: `${rays > 1 ? `${rays} × ` : ''}${diceText(dice, mod)}`, edge: r.edge, soak, targets: 1,
+      chance, dice: `${rays > 1 ? `${rays} × ` : ''}${diceText(dice, mod)}`, edge: r.edge, soak, targets: 1, friends: 0,
       average: rays * soak * (chance * average + crit * averageOf(dice) + (1 - chance) * average * weak) + chance * this.averageBoon(me, foe),
     }
   }
@@ -1046,8 +1285,10 @@ export class Game {
   }
 
   /** Sneak Attack dice this attack would get. */
-  private sneaks(me: Actor, weapon: Weapon, edge: Edge): number {
-    return !me.sneakUsed && edge > 0 && (weapon.finesse || !weapon.melee) ? me.character.sneakAttack ?? 0 : 0
+  private sneaks(me: Actor, foe: Actor, weapon: Weapon, edge: Edge): number {
+    // A friend beside the target will do as well as Advantage, if there's no Disadvantage.
+    const open = edge > 0 || (edge === 0 && this.sideOf(me).some((a) => a !== me && a.hp > 0 && apart(a, foe) <= 1))
+    return !me.sneakUsed && open && (weapon.finesse || !weapon.melee) ? me.character.sneakAttack ?? 0 : 0
   }
 
   private saveEdge(a: Actor, ability: Ability): Edge {
@@ -1086,8 +1327,8 @@ export class Game {
     if (cost !== null) this.log('info', `${a.name} stands up, using ${cost} ft of movement`, undefined, a)
   }
 
-  perform(o: Option, foe: Actor | null = null): void {
-    if (!this.options(foe).some((x) => sameOption(x, o))) throw new Error(`Not possible now: ${optionName(o)}`)
+  perform(o: Option, foe: Actor | null = null, friend: Actor = this.actor): void {
+    if (!this.options(foe, friend).some((x) => sameOption(x, o))) throw new Error(`Not possible now: ${optionName(o)}`)
     const me = this.actor
     if (o.kind !== 'actionSurge') {
       if (isBonus(o)) me.bonusUsed = true
@@ -1099,7 +1340,7 @@ export class Game {
         for (let i = 0; i < (me.character.attacks ?? 1) && foe!.hp > 0 && me.hp > 0; i++) this.weaponAttack(me, foe!, o)
         break
       case 'spell':
-        this.cast(me, foe, o.spell)
+        this.cast(me, foe, o.spell, friend)
         break
       case 'dash':
       case 'cunningDash':
@@ -1118,13 +1359,20 @@ export class Game {
         break
       case 'secondWind':
         me.spend('secondWind')
-        this.heal(me, roll([1, 10]) + me.character.level, 'uses Second Wind')
+        this.heal(me, roll([1, 10]) + me.character.level, `${me.name} uses Second Wind`)
         break
       case 'potion':
       case 'greater': {
         const p = POTIONS[o.kind]
         this.potions[o.kind]--
-        this.heal(me, roll(p.dice) + p.bonus, `drinks a ${p.name}`)
+        this.heal(friend, roll(p.dice) + p.bonus, friend === me ? `${me.name} drinks a ${p.name}` : `${me.name} gives a ${p.name} to ${friend.name}`, me)
+        break
+      }
+      case 'firstAid': {
+        const d20 = rollD20(0, me.lucky)
+        const total = d20.value + me.mod('wis')
+        this.log('info', `${me.name} ${total >= 10 ? 'treats' : 'can’t stop the bleeding of'} ${friend.name} (Medicine ${d20Text(d20)}${signed(me.mod('wis'))} = ${total} vs DC 10)`, undefined, me)
+        if (total >= 10) this.stabilize(friend as Hero)
         break
       }
       case 'adrenalineRush':
@@ -1157,7 +1405,7 @@ export class Game {
     const { weapon } = o
     const r = this.weaponRoll(me, foe, o)
     const mod = me.mod(weapon.ability)
-    const sneak = this.sneaks(me, weapon, r.edge)
+    const sneak = this.sneaks(me, foe, weapon, r.edge)
     if (o.thrown) me.carried.set(weapon.stock ?? weapon.id, me.held(weapon) - 1)
     const result = this.attackRoll(me, foe, r)
     if (!result.hit) {
@@ -1200,9 +1448,9 @@ export class Game {
       foe.poisonedBy.add(me.id)
       this.log('info', `${foe.name} is Poisoned`, undefined, me)
     }
-    if (weapon.mastery === 'Sap') foe.sapped = true
-    if (weapon.mastery === 'Slow' && hurt) foe.slows.add('mastery')
-    if (weapon.mastery === 'Vex' && hurt) this.expose(foe)
+    if (weapon.mastery === 'Sap') foe.sappedBy.add(me.id)
+    if (weapon.mastery === 'Slow' && hurt) foe.slows.set('mastery', me.id)
+    if (weapon.mastery === 'Vex' && hurt) this.expose(me, foe, false)
     if (weapon.mastery === 'Push') this.push(me, foe, 2)
     if (weapon.mastery === 'Topple' && !foe.prone) {
       const dc = 8 + mod + PROFICIENCY
@@ -1219,7 +1467,7 @@ export class Game {
       me.spend('giant')
       parts.push(fire ? { amount: roll([1, 10]), type: 'fire' } : { amount: roll([1, 6]), type: 'cold' })
       boon = fire ? ' and Fire’s Burn' : ' and Frost’s Chill'
-      if (!fire) foe.slows.add('frost')
+      if (!fire) foe.slows.set('frost', me.id)
     }
     const hurt = this.damage(me, foe, parts, how + boon, crit)
     if (hurt && foe.hp > 0 && !foe.prone && me.hasBoon('hill')) {
@@ -1235,22 +1483,26 @@ export class Game {
   }
 
   private savingThrow(a: Actor, ability: Ability, bonus: number): { total: number; text: string } {
+    // The unconscious can't dodge or brace themselves.
+    if (a.hp === 0 && (ability === 'str' || ability === 'dex')) return { total: 0, text: 'helpless' }
     const d20 = rollD20(this.saveEdge(a, ability), a.lucky)
     const bless = a.blessed ? die(4) : 0
     const total = d20.value + bonus + bless
     return { total, text: `${ability.toUpperCase()} save ${d20Text(d20)}${signed(bonus)}${blessText(bless)} = ${total}` }
   }
 
-  /** Advantage on the hero's next attack against it, until the end of the hero's next turn. */
-  private expose(foe: Actor): void {
-    if (!foe.hero) foe.exposedTurns = this.actor.hero ? 2 : 1
+  /** Advantage on the next attack against someone, until the end of the attacker's next turn. */
+  private expose(me: Actor, foe: Actor, anyone: boolean): void {
+    foe.openings = foe.openings.filter((o) => o.by !== me.id || o.anyone !== anyone)
+    if (!foe.hero) foe.openings.push({ by: me.id, anyone, turns: this.actor === me ? 2 : 1 })
   }
 
   private attackRoll(me: Actor, foe: Actor, r: AttackRoll): { hit: boolean; crit: boolean; text: string } {
     let d20 = rollD20(r.edge, me.lucky)
     // Whatever was riding on the next attack roll is used up.
-    if (me.hero) foe.exposedTurns = 0
-    me.sapped = me.hidden = me.aiming = false
+    foe.openings = foe.openings.filter((o) => !opensFor(o, me))
+    me.sappedBy.clear()
+    me.hidden = me.aiming = false
     const bless = me.blessed ? die(4) : 0
     const ac = foe.ac + r.cover
     const hits = () => d20.value >= r.critOn || (d20.value > 1 && d20.value + r.bonus + bless >= ac)
@@ -1283,21 +1535,32 @@ export class Game {
     a.slotSpentThisTurn = true
   }
 
-  private cast(me: Actor, foe: Actor | null, spell: Spell): void {
+  private cast(me: Actor, foe: Actor | null, spell: Spell, friend: Actor): void {
     const again = spell.kind === 'spirit' && me.concentration === spell.id
     const rolled = spell.dice ? this.spellDice(me, spell) : null
     const healing = spell.kind === 'heal' ? this.healing(me, spell) : null
+    const helped = spell.kind === 'aid' || spell.kind === 'concentration' ? this.helped(me, spell, friend) : []
+    const on = me.hero && this.living.length > 1 ? ` on ${nameList(helped)}` : ''
     if (spell.pool) me.spend(spell.pool)
     else if (again || spell.level === 0) { /* free */ } else if (me.hasFree(spell)) me.freeSpells.delete(spell.id)
     else this.useSlot(me, spell.level)
     const casts = `${me.name} casts ${spell.name}`
     switch (spell.kind) {
       case 'heal':
-        this.heal(me, roll(healing!.dice) + healing!.bonus, `uses ${spell.name}`)
+        this.heal(friend, roll(healing!.dice) + healing!.bonus, `${me.name} uses ${spell.name}${friend === me ? '' : ` on ${friend.name}`}`, me)
         return
-      case 'preserve':
-        this.heal(me, Math.min(5 * me.character.level, Math.floor(me.maxHp / 2) - me.hp), `uses ${spell.name}`)
+      case 'preserve': {
+        // Shared out a point at a time to whoever is worst off.
+        const share = new Map<Hero, number>()
+        for (let left = 5 * me.character.level; left > 0; left--) {
+          const now = (h: Hero) => h.hp + (share.get(h) ?? 0)
+          const worst = this.bloodied(me, spell).filter((h) => now(h) < Math.floor(h.maxHp / 2)).sort((a, b) => now(a) - now(b))[0]
+          if (!worst) break
+          share.set(worst, (share.get(worst) ?? 0) + 1)
+        }
+        for (const [h, n] of share) this.heal(h, n, `${me.name} uses ${spell.name}${h === me ? '' : ` on ${h.name}`}`, me)
         return
+      }
       case 'tempHp': {
         const amount = roll(rolled!.dice) + 4
         me.tempHp = Math.max(me.tempHp, amount)
@@ -1305,13 +1568,18 @@ export class Game {
         return
       }
       case 'aid':
-        me.bonusHp = 5
-        me.hp += 5
-        this.log('heal', `${casts}: 5 more HP until the next Long Rest`, { ...this.spot(me), text: '+5' }, me)
+        this.log('heal', `${casts}${on}: 5 more HP until the next Long Rest`, undefined, me)
+        for (const a of helped as Hero[]) {
+          a.bonusHp = 5
+          a.regain(5)
+          this.log('heal', `${a.name} has ${a.hp} HP`, { ...this.spot(a), text: '+5' }, a)
+        }
         return
       case 'concentration':
+        this.stopConcentrating(me)
         me.concentration = spell.id
-        this.log('info', casts, undefined, me)
+        for (const a of helped) a.wards.set(spell.id, me.id)
+        this.log('info', casts + on, undefined, me)
         return
       case 'teleport':
         me.jaunting = true
@@ -1340,6 +1608,7 @@ export class Game {
         return
       case 'spirit':
         if (!again) {
+          this.stopConcentrating(me)
           me.concentration = spell.id
           this.log('info', casts, undefined, me)
         }
@@ -1385,9 +1654,9 @@ export class Game {
     const how = `${me.name} ${result.crit ? 'critically hits' : 'hits'} ${foe.name} with ${spell.name} (${result.text})`
     this.strike(me, foe, [{ amount: roll([dice[0] * (result.crit ? 2 : 1), dice[1]]) + mod, type: spell.type! }], how, result.crit)
     if (foe.hp === 0) return
-    if (spell.rider === 'edge') this.expose(foe)
-    if (spell.rider === 'slow') foe.slows.add(spell.id)
-    if (spell.rider === 'poison' && !foe.character.immune?.includes('poison')) foe.poisonedTurns = 2
+    if (spell.rider === 'edge') this.expose(me, foe, true)
+    if (spell.rider === 'slow') foe.slows.set(spell.id, me.id)
+    if (spell.rider === 'poison' && !foe.character.immune?.includes('poison')) foe.sickBy.set(me.id, 2)
     if (spell.rider === 'noReactions') foe.noReactions = true
   }
 
@@ -1407,10 +1676,9 @@ export class Game {
     }
   }
 
-  private heal(a: Actor, amount: number, how: string): void {
-    const healed = Math.min(amount, a.maxHp - a.hp)
-    a.hp += healed
-    this.log('heal', `${a.name} ${how} and regains ${healed} HP`, { ...this.spot(a), text: `+${healed}` }, a)
+  private heal(a: Actor, amount: number, how: string, by = a): void {
+    const healed = (a as Hero).regain(amount)
+    this.log('heal', `${how}${a === by ? ' and' : ', who'} regains ${healed} HP`, { ...this.spot(a), text: `+${healed}` }, by)
   }
 
   /** Deal damage, with whatever the target does to lessen or answer it. Returns whether any got through. */
@@ -1433,14 +1701,20 @@ export class Game {
     const amount = dealt.reduce((sum, p) => sum + p.amount, 0)
     const absorbed = Math.min(foe.tempHp, amount)
     foe.tempHp -= absorbed
+    const wasDown = foe.hp === 0
     const past = amount - absorbed - foe.hp
     foe.hp = Math.max(0, foe.hp - (amount - absorbed))
     if (amount > 0) foe.turned = 0
     const note = soaked.includes(0) ? ' (immune)' : soaked.includes(0.5) ? ' (resisted)' : soaked.includes(2) ? ' (vulnerable)' : ''
     this.log(crit ? 'crit' : 'hit', `${how} for ${dealt.map((p) => `${p.amount} ${p.type}`).join(' and ')} damage${note}`, { ...this.spot(foe), text: `−${amount}` }, me)
+    if (wasDown) {
+      this.worsen(foe as Hero, amount - absorbed, crit)
+      return true
+    }
     if (foe.hp === 0 && this.staysUp(foe, dealt, amount, past, crit)) foe.hp = 1
     if (foe.hp === 0) {
-      this.die(me, foe)
+      if (foe instanceof Hero) this.drop(foe, me, past >= foe.maxHp)
+      else this.die(foe)
       return true
     }
     if (amount === 0) return false
@@ -1449,11 +1723,11 @@ export class Game {
       const save = this.savingThrow(foe, 'con', foe.saveBonus('con'))
       if (save.total < dc) {
         const spell = foe.character.spells.find((s) => s.id === foe.concentration)!
-        foe.concentration = null
+        this.stopConcentrating(foe)
         this.log('info', `${foe.name} loses Concentration on ${spell.name} (${save.text} vs DC ${dc})`, undefined, foe)
       }
     }
-    if (!foe.reactionUsed && foe.hasBoon('storm') && canSee(this.floor, foe, me)) {
+    if (me.hero !== foe.hero && !foe.reactionUsed && foe.hasBoon('storm') && canSee(this.floor, foe, me)) {
       foe.reactionUsed = true
       foe.spend('giant')
       this.damage(foe, me, [{ amount: roll([1, 8]), type: 'thunder' }], `${foe.name} answers ${me.name} with Storm’s Thunder`)
@@ -1476,17 +1750,21 @@ export class Game {
     return true
   }
 
-  private die(me: Actor, foe: Actor): void {
+  /** Damage to someone already at 0 Hit Points. */
+  private worsen(h: Hero, amount: number, crit: boolean): void {
+    if (amount <= 0) return
+    h.stable = false
+    h.failures += crit ? 2 : 1
+    if (h.failures >= 3 || amount >= h.maxHp) this.perish(h)
+    else this.log('info', `${h.name} is closer to death: ${this.dying(h)}`, undefined, h)
+  }
+
+  private die(foe: Actor): void {
     foe.concentration = null
-    if (foe.hero) {
-      this.killer = me.name
-      this.log('down', `${foe.name} falls to ${withArticle(me.name)} on floor ${this.depth}`, undefined, me)
-    } else {
-      this.kills++
-      this.log('down', `${foe.name} dies`, undefined, this.hero)
-      if (foe.gold) this.floor.items.push({ ...this.spot(foe), kind: 'gold', amount: roll(foe.gold) })
-      this.gainXp(foe.xp)
-    }
+    this.kills++
+    this.log('down', `${foe.name} dies`)
+    if (foe.gold) this.floor.items.push({ ...this.spot(foe), kind: 'gold', amount: roll(foe.gold) })
+    this.gainXp(foe.xp)
     this.fallen(foe)
   }
 
@@ -1501,14 +1779,38 @@ export class Game {
   static load(text: string): Game {
     const data = JSON.parse(text, (_key, value) =>
       value?.$set ? new Set(value.$set) : value?.$map ? new Map(value.$map) : value) as Game
-    const actor = (a: Actor) => Object.assign(Object.create(Actor.prototype) as Actor, a)
+    if (data.floor.tiles.length !== WIDTH * HEIGHT) throw new Error('This save is from another version')
+    const { party } = data as unknown as { party?: Hero[] }
+    if (!party) return Game.loadSolo(data as Game & OldGame)
     const game = Object.assign(Object.create(Game.prototype) as Game, data)
-    if (game.floor.tiles.length !== WIDTH * HEIGHT) throw new Error('This save is from another version')
-    game.hero = actor(data.hero)
-    game.monsters = data.monsters.map(actor)
+    game.party = party.map((h) => Object.assign(Object.create(Hero.prototype) as Hero, h))
+    game.monsters = data.monsters.map((a) => Object.assign(Object.create(Actor.prototype) as Actor, a))
+    return game
+  }
+
+  /** A game saved before there were parties. */
+  private static loadSolo(data: Game & OldGame): Game {
+    const { hero, build, magic, ownsShield, hitDice, newSpells, ...rest } = data
+    const fresh = () => ({ slows: new Map(), sappedBy: new Set(), sickBy: new Map(), wards: new Map(), openings: [], concentration: null })
+    const game = Object.assign(Object.create(Game.prototype) as Game, rest)
+    game.leader = 0
+    game.unseenTurns = 0
+    game.party = [Object.assign(new Hero(0, build), hero, fresh(), { build, magic, ownsShield, hitDice, newSpells })]
+    game.monsters = data.monsters.map((a) => Object.assign(new Actor(a.id, a.character, false, a), a, fresh()))
     return game
   }
 }
+
+/** What a lone hero's game kept in place of a party. */
+type OldGame = { hero: Actor } & Pick<Hero, 'build' | 'magic' | 'ownsShield' | 'hitDice' | 'newSpells'>
+
+const opensFor = (o: Opening, me: Actor): boolean => me.hero && (o.anyone || o.by === me.id)
+const isOpen = (foe: Actor, me: Actor): boolean => foe.openings.some((o) => opensFor(o, me))
+
+/** "Ann", "Ann and Bob", "Ann, Bob and Cid". */
+const listed = (names: string[]): string =>
+  names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? ''
+export const nameList = (who: Actor[]): string => listed(who.map((a) => a.name))
 
 export const isLast = (depth: number): boolean => depth === FLOORS
 
@@ -1530,7 +1832,7 @@ export const withArticle = (name: string): string => `${/^[AEIOU]/.test(name) ? 
 export function groupName(members: Actor[]): string {
   const counts = new Map<string, number>()
   for (const m of members) counts.set(m.name, (counts.get(m.name) ?? 0) + 1)
-  return [...counts].map(([name, n]) => (n > 1 ? `${n} ${name === 'Wolf' ? 'Wolves' : `${name}s`}` : withArticle(name))).join(' and ')
+  return listed([...counts].map(([name, n]) => (n > 1 ? `${n} ${name === 'Wolf' ? 'Wolves' : `${name}s`}` : withArticle(name))))
 }
 
 /** Reroll one die of a miss: the one that counted, or the lower of two with Advantage. */
@@ -1555,7 +1857,7 @@ export function sameOption(a: Option, b: Option): boolean {
 const NAMES: Record<Exclude<Option['kind'], 'weapon' | 'spell'>, string> = {
   dash: 'Dash', disengage: 'Disengage', dodge: 'Dodge', secondWind: 'Second Wind', adrenalineRush: 'Adrenaline Rush',
   jaunt: 'Cloud’s Jaunt', cunningDash: 'Dash', cunningDisengage: 'Disengage', steadyAim: 'Steady Aim',
-  actionSurge: 'Action Surge', potion: POTIONS.potion.name, greater: POTIONS.greater.name,
+  actionSurge: 'Action Surge', firstAid: 'First aid', potion: POTIONS.potion.name, greater: POTIONS.greater.name,
 }
 
 export function optionName(o: Option): string {

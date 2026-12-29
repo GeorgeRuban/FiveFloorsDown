@@ -1,22 +1,26 @@
 import { type Session, numberOf } from '../app/session'
-import type { Actor } from '../engine/actor'
+import { type Actor, Hero } from '../engine/actor'
 import { ABILITIES, modifier } from '../engine/characters'
 import { diceText, signed } from '../engine/dice'
 import { LEVEL_XP, MAX_LEVEL } from '../engine/game'
+import { spellItem } from '../engine/spells'
 
 function conditions(a: Actor): string[] {
   const out: string[] = []
+  const spell = (id: string) => spellItem(id)?.name ?? id
+  if (a instanceof Hero && a.hp === 0) out.push(a.dead ? 'Dead' : a.stable ? 'Stable' : `Dying: ${a.successes} saved, ${a.failures} failed`)
   if (a.prone) out.push('Prone')
   if (a.poisoned) out.push('Poisoned')
-  if (a.sapped) out.push('Sapped')
+  if (a.sappedBy.size) out.push('Sapped')
   if (a.slows.size) out.push('Slowed')
   if (a.turned) out.push('Turned')
-  if (a.exposedTurns) out.push('Exposed')
+  if (a.openings.length) out.push('Exposed')
   if (a.dodging) out.push('Dodging')
   if (a.disengaged) out.push('Disengaged')
   if (a.hidden) out.push('Hidden')
   if (a.shieldUp) out.push('Shield')
-  if (a.concentration) out.push(a.character.spells.find((s) => s.id === a.concentration)!.name)
+  for (const id of a.wards.keys()) out.push(id === 'bless' ? 'Blessed' : spell(id))
+  if (a.concentration) out.push(`Concentrating on ${spell(a.concentration)}`)
   return out
 }
 
@@ -39,7 +43,8 @@ export function States({ who }: { who: Actor }) {
 
 /** What the hero has left to use. */
 function resources(session: Session): string[] {
-  const { hero, potions, gold, build } = session.game!
+  const { hero, potions, gold } = session.game!
+  const { build } = hero
   const c = hero.character
   const out = [`${gold} GP`, `${potions.potion} Potion${potions.potion === 1 ? '' : 's'} of Healing`]
   if (potions.greater) out.push(`${potions.greater} of Greater Healing`)
@@ -57,11 +62,12 @@ function resources(session: Session): string[] {
 
 export default function HeroPanel({ session }: { session: Session }) {
   const game = session.game!
-  const { hero, build, level, xp } = game
+  const { hero, level } = game
+  const xp = Math.floor(game.xp + 0.001)
   const c = hero.character
   return (
     <section className="panel hero" aria-label="Your hero">
-      <h2>{build.name}</h2>
+      <h2>{hero.name}</h2>
       <p className="muted">
         Level {level} {c.species} {c.className} · {level < MAX_LEVEL ? `${xp}/${LEVEL_XP[level + 1]} XP` : `${xp} XP`}
       </p>
@@ -70,7 +76,7 @@ export default function HeroPanel({ session }: { session: Session }) {
       <p>{resources(session).join(' · ')}</p>
       {c.shield && (
         <label className="auto-shield">
-          <input type="checkbox" checked={hero.autoShield} onChange={(e) => session.setAutoShield(e.target.checked)} /> Cast Shield when it would stop a hit
+          <input type="checkbox" checked={hero.autoShield} onChange={(e) => session.setAutoShield(hero, e.target.checked)} /> Cast Shield when it would stop a hit
         </label>
       )}
       <details>
@@ -84,6 +90,34 @@ export default function HeroPanel({ session }: { session: Session }) {
         {c.spells.length > 0 && <p>Magic: {[...c.spells.map((s) => s.name), ...(c.shield ? ['Shield'] : [])].join(', ')}.</p>}
         <ul>{c.traits.map((t) => <li key={t}>{t}</li>)}</ul>
       </details>
+    </section>
+  )
+}
+
+/** Everyone in the party, with whoever is acting marked. */
+export function PartyPanel({ session }: { session: Session }) {
+  const { game, friend } = session
+  const { party, hero, mode, over } = game!
+  if (party.length === 1) return null
+  const fighting = mode === 'combat'
+  return (
+    <section className="panel hero party" aria-label="Your party">
+      <h2>The party <span className="muted">{fighting ? 'Click someone to help them' : 'Click someone to let them lead'}</span></h2>
+      <ul>
+        {party.map((h) => (
+          <li key={h.id}>
+            <button
+              className={h === hero ? 'acting' : ''} disabled={h.dead || over || !game!.herosTurn}
+              aria-pressed={h === (fighting ? friend : hero)} onClick={() => session.pick(h.id)}
+            >
+              <span><b>{h.name}</b> <span className="muted">{h.character.className}</span></span>
+              {h.dead ? <span className="muted">Dead</span> : <span>{h.hp}/{h.maxHp}</span>}
+              <span className="bar"><span style={{ width: `${(100 * h.hp) / h.maxHp}%` }} /></span>
+              {h.hp === 0 && !h.dead && <span className="warning">{h.stable ? 'Stable' : `Dying: ${h.successes} saved, ${h.failures} failed`}</span>}
+            </button>
+          </li>
+        ))}
+      </ul>
     </section>
   )
 }

@@ -1,5 +1,7 @@
 import { type Session, numberOf } from '../app/session'
-import { type Option, POTIONS, type PotionId, SHORT_RESTS, groupName, isBonus, isHarm, isLast, optionName } from '../engine/game'
+import {
+  type Option, POTIONS, type PotionId, SHORT_RESTS, groupName, isBonus, isForFriend, isHarm, isLast, nameList, optionName,
+} from '../engine/game'
 import { signed } from '../engine/dice'
 
 const NOTES: Partial<Record<Option['kind'], string>> = {
@@ -12,6 +14,7 @@ const NOTES: Partial<Record<Option['kind'], string>> = {
   jaunt: 'Then choose a square within 30 ft',
   steadyAim: 'Advantage on your next attack, but no moving',
   actionSurge: 'Another action this turn',
+  firstAid: 'Wisdom check, DC 10, to stop them dying',
 }
 
 const pct = (n: number) => `${Math.round(n * 100)}%`
@@ -29,6 +32,10 @@ function OptionButton({ session, option: o, index }: { session: Session; option:
     if (p.soak !== 1) notes.push(p.soak === 0 ? 'Immune' : p.soak < 1 ? 'Resisted' : 'Vulnerable')
     if (p.targets > 1) notes.push(`hits ${p.targets}`)
   }
+  if (isForFriend(o) && game.living.length > 1) {
+    const on = o.kind === 'spell' && o.spell.kind !== 'heal' ? game.helped(me, o.spell, session.friend) : [session.friend]
+    notes.push(`for ${nameList(on)}`)
+  }
   const extra = o.kind === 'spell' ? o.spell.note : o.kind === 'weapon' ? !o.offhand && o.weapon.mastery : NOTES[o.kind]
   if (extra) notes.push(extra)
   if (o.kind === 'potion' || o.kind === 'greater') notes.push(`${game.potions[o.kind]} left`)
@@ -44,7 +51,26 @@ function OptionButton({ session, option: o, index }: { session: Session; option:
     <button className="option" onClick={() => session.perform(o)}>
       <strong>{index < 9 && <kbd>{index + 1}</kbd>}{optionName(o)}</strong>
       <small>{notes.join(' · ')}</small>
+      {!!p?.friends && <small className="warning">Catches {p.friends === 1 ? 'a companion' : `${p.friends} companions`} too</small>}
     </button>
+  )
+}
+
+/** Choosing whom healing and other help goes to. */
+function Helping({ session }: { session: Session }) {
+  if (!session.canHelp) return null
+  const { hero, living } = session.game!
+  return (
+    <section className="helping" aria-label="Who to help">
+      <h2>{hero.name} helps</h2>
+      <div className="options">
+        {living.map((h) => (
+          <button key={h.id} aria-pressed={h === session.friend} onClick={() => session.help(h.id)}>
+            {h === hero ? 'Self' : h.name} <small>{h.hp}/{h.maxHp}</small>
+          </button>
+        ))}
+      </div>
+    </section>
   )
 }
 
@@ -62,6 +88,7 @@ function Fighting({ session }: { session: Session }) {
   const { target } = session
   return (
     <div className="actions">
+      <Helping session={session} />
       <section aria-label="Action">
         <h2>Action{target ? <span className="muted"> at the {target.name} {numberOf(game, target)}</span> : <span className="muted">: nobody in sight</span>}</h2>
         <div className="options">
@@ -77,7 +104,7 @@ function Fighting({ session }: { session: Session }) {
         </div>
       </section>
       <div className="turn-end">
-        <button className="primary" onClick={() => session.endTurn()}><kbd>Space</kbd>End turn</button>
+        <button className="primary" onClick={() => session.endTurn()}><kbd>Space</kbd>End {game.living.length > 1 ? `${game.hero.name}’s` : 'turn'}{game.living.length > 1 && ' turn'}</button>
         <span className="muted">{game.hero.movement} ft of movement left{game.hero.movement >= 5 ? '; click a tinted square' : ''}</span>
       </div>
     </div>
@@ -90,11 +117,12 @@ function Exploring({ session }: { session: Session }) {
   const unaware = game.inSight.filter((m) => !m.awake)
   const target = session.target
   const care = session.options
+  const dice = game.living.reduce((sum, h) => sum + h.hitDice, 0)
   return (
     <div className="actions">
       {game.learnable.length > 0 && (
         <section aria-label="New spell">
-          <h2>Choose a new spell</h2>
+          <h2>Choose a new spell{game.living.length > 1 && ` for ${game.learner!.name}`}</h2>
           <div className="options">
             {game.learnable.map((s) => (
               <button key={s.id} className="option" onClick={() => session.learn(s.id)}>
@@ -104,6 +132,7 @@ function Exploring({ session }: { session: Session }) {
           </div>
         </section>
       )}
+      <Helping session={session} />
       {unaware.length > 0 && target && (
         <section aria-label="Unaware monsters">
           <h2>{capital(groupName(unaware))} {unaware.length > 1 ? 'haven’t' : 'hasn’t'} noticed you</h2>
@@ -126,17 +155,17 @@ function Exploring({ session }: { session: Session }) {
           )}
         <button className="option" disabled={!game.canRest} onClick={() => session.rest()}>
           <strong><kbd>R</kbd>Short Rest</strong>
-          <small>{SHORT_RESTS - game.rests} left here · {game.hitDice} Hit {game.hitDice === 1 ? 'Die' : 'Dice'}</small>
+          <small>{SHORT_RESTS - game.rests} left here · {dice} Hit {dice === 1 ? 'Die' : 'Dice'}</small>
         </button>
         {game.atStairs
           ? <button className="option" onClick={() => session.descend()}><strong><kbd>&gt;</kbd>Go down</strong><small>To floor {game.depth + 1}, with a Long Rest on the way</small></button>
           : stairs && <button className="option" onClick={() => session.goTo(stairs)}><strong><kbd>&gt;</kbd>To the stairs</strong><small>Walk to the way down</small></button>}
-        {isLast(game.depth) && <span className="muted">An ogre rules this floor. Kill it to win.</span>}
+        {isLast(game.depth) && <span className="muted">{game.living.length > 1 ? 'Ogres rule this floor. Kill every one to win.' : 'An ogre rules this floor. Kill it to win.'}</span>}
         {care.map((o, i) => <OptionButton key={i} session={session} option={o} index={i} />)}
-        {game.ownsShield && (
+        {game.hero.ownsShield && (
           <button className="option" onClick={() => session.toggleShield()}>
-            <strong>{game.build.shield ? 'Put away shield' : 'Use shield'}</strong>
-            <small>{game.build.shield ? `${signed(-2)} AC, both hands free` : '+2 AC, one hand for weapons'}</small>
+            <strong>{game.hero.build.shield ? 'Put away shield' : 'Use shield'}</strong>
+            <small>{game.hero.build.shield ? `${signed(-2)} AC, both hands free` : '+2 AC, one hand for weapons'}</small>
           </button>
         )}
       </div>
