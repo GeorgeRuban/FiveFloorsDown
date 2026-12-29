@@ -5,7 +5,7 @@ import type { Dice } from './dice'
 export interface MonsterKind {
   id: string
   name: string
-  /** The letter on its token. */
+  /** Stands for it in rooms drawn as text, in the tests. */
   letter: string
   xp: number
   perception: number

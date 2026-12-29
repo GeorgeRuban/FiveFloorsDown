@@ -4,6 +4,8 @@ import { ABILITIES, modifier } from '../engine/characters'
 import { diceText, signed } from '../engine/dice'
 import { LEVEL_XP, MAX_LEVEL } from '../engine/game'
 import { spellItem } from '../engine/spells'
+import Icon from './Icon'
+import { iconOf } from './icons'
 
 function conditions(a: Actor): string[] {
   const out: string[] = []
@@ -67,7 +69,7 @@ export default function HeroPanel({ session }: { session: Session }) {
   const c = hero.character
   return (
     <section className="panel hero" aria-label="Your hero">
-      <h2>{hero.name}</h2>
+      <h2><Icon path={iconOf(hero)} /> {hero.name}</h2>
       <p className="muted">
         Level {level} {c.species} {c.className} · {level < MAX_LEVEL ? `${xp}/${LEVEL_XP[level + 1]} XP` : `${xp} XP`}
       </p>
@@ -100,21 +102,28 @@ export function PartyPanel({ session }: { session: Session }) {
   const { party, hero, mode, over } = game!
   if (party.length === 1) return null
   const fighting = mode === 'combat'
+  const hint = over ? '' : !fighting ? 'Click someone to let them lead' : session.canHelp ? 'Click someone to use healing and help on them' : ''
   return (
     <section className="panel hero party" aria-label="Your party">
-      <h2>The party <span className="muted">{fighting ? 'Click someone to help them' : 'Click someone to let them lead'}</span></h2>
+      <h2>The party {hint && <span className="muted">{hint}</span>}</h2>
       <ul>
         {party.map((h) => (
           <li key={h.id}>
             <button
-              className={h === hero ? 'acting' : ''} disabled={h.dead || over || !game!.herosTurn}
+              title={h.character.className} className={h === hero ? 'acting' : ''} disabled={h.dead || over || !session.yours}
               aria-pressed={h === (fighting ? friend : hero)} onClick={() => session.pick(h.id)}
             >
-              <span><b>{h.name}</b> <span className="muted">{h.character.className}</span></span>
-              {h.dead ? <span className="muted">Dead</span> : <span>{h.hp}/{h.maxHp}</span>}
+              <Icon path={iconOf(h)} />
+              <b>{h.name}</b>
+              {h.dead ? <span className="muted">Dead</span> : <span title={h.tempHp > 0 ? `${h.tempHp} Temporary Hit Points` : undefined}>{h.hp}/{h.maxHp}{h.tempHp > 0 && ` +${h.tempHp}`}</span>}
               <span className="bar"><span style={{ width: `${(100 * h.hp) / h.maxHp}%` }} /></span>
               {h.hp === 0 && !h.dead && <span className="warning">{h.stable ? 'Stable' : `Dying: ${h.successes} saved, ${h.failures} failed`}</span>}
             </button>
+            {!h.dead && (
+              <label className="auto">
+                <input type="checkbox" checked={!!h.auto} disabled={over} onChange={(e) => session.setAuto(h.id, e.target.checked)} aria-label={`Computer plays ${h.name} in fights`} /> Computer
+              </label>
+            )}
           </li>
         ))}
       </ul>
@@ -128,7 +137,7 @@ export function FoePanel({ session }: { session: Session }) {
   if (!target) return null
   return (
     <section className="panel foe" aria-label="Your target">
-      <h2>{target.name} {numberOf(game!, target)}</h2>
+      <h2><Icon path={iconOf(target)} /> {target.name} {numberOf(game!, target)}</h2>
       {target.awake ? <Health who={target} /> : <p className="muted">Unaware of you</p>}
       <States who={target} />
       {foes.length > 1 && (

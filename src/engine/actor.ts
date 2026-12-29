@@ -236,6 +236,8 @@ export class Hero extends Actor {
   /** At 0 Hit Points, but no longer dying. */
   stable = false
   dead = false
+  /** The computer plays them in fights. */
+  auto = false
 
   constructor(id: number, build: Build) {
     const own = structuredClone(build)

@@ -135,12 +135,15 @@ function shuffled<T>(from: readonly T[]): T[] {
 
 const worth = (kinds: string[]): number => kinds.reduce((sum, k) => sum + MONSTERS[k].xp, 0)
 
-/** Monsters for a room: for a bigger party, as much XP for each of them as a lone hero would meet. */
+/** A party can do more than the same heroes one by one, so each of them can take more. */
+const TEAMWORK = 1.3
+
+/** Monsters for a room: for a bigger party, in keeping with what a lone hero would meet. */
 function encounter(depth: number, kinds: string[], size: number): string[] {
   if (size === 1) return kinds
   const from = [...ENCOUNTERS[depth - 1], ...(ENCOUNTERS[depth] ?? [])]
   const out: string[] = []
-  for (let left = worth(kinds) * size; ;) {
+  for (let left = worth(kinds) * size * TEAMWORK; ;) {
     const fits = from.filter((e) => worth(e) <= left && out.length + e.length <= size * 2)
     if (!fits.length) return out.length ? out : kinds
     const more = pick(fits)

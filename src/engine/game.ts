@@ -90,6 +90,10 @@ export interface Preview {
   average: number
   dice: string
   edge: Edge
+  /** The reasons for Advantage or Disadvantage, if any. */
+  why: string
+  /** What creatures in the way add to the target's AC. */
+  cover: number
   /** The target takes less, or more, of this damage. */
   soak: number
   /** How many enemies it reaches, and how many friends are in the way. */
@@ -106,6 +110,8 @@ interface AttackRoll {
   name: string
   bonus: number
   edge: Edge
+  /** The reasons for Advantage or Disadvantage, if any. */
+  why: string
   /** From other creatures in the way. */
   cover: number
   critOn: number
@@ -801,7 +807,7 @@ export class Game {
           this.unaware.push(group)
           this.log('info', `${this.us} sees ${names}, unnoticed (${how})`)
         } else {
-          this.log('info', `${names} ${members.length > 1 ? 'notice' : 'notices'} ${this.living.length > 1 ? 'the party' : this.hero.name} (${how})`, undefined, members[0])
+          this.log('info', `${names[0].toUpperCase()}${names.slice(1)} ${members.length > 1 ? 'notice' : 'notices'} ${this.living.length > 1 ? 'the party' : this.hero.name} (${how})`, undefined, members[0])
           this.wake(group)
           alarmed = true
           ambush = false
@@ -1152,14 +1158,27 @@ export class Game {
 
   // ---- odds ----
 
-  private edgeFor(me: Actor, foe: Actor, ranged: boolean, feet: number, weapon?: Weapon): Edge {
+  /** Whether an attack has Advantage or Disadvantage, and why, in a few words. */
+  private edgeFor(me: Actor, foe: Actor, ranged: boolean, feet: number, weapon?: Weapon): { edge: Edge; why: string } {
     const close = feet <= 5
-    const ally = !!me.character.packTactics && this.alive.some((m) => m !== me && m.awake && m.turned === 0 && apart(m, foe) <= 1)
-    const good = isOpen(foe, me) || (foe.prone && close) || me.hidden || me.aiming || ally || foe.turned > 0
-    const hemmed = ranged && this.enemiesOf(me).some((e) => (e.hero || e.awake) && e.turned === 0 && apart(e, me) <= 1)
-    const bad = foe.dodging || me.sappedBy.size > 0 || me.prone || me.poisoned || !!weapon?.clumsy || (foe.prone && !close)
-      || hemmed || feet > (weapon?.range && ranged ? weapon.range[0] : Infinity)
-    return good === bad ? 0 : good ? 1 : -1
+    const good: string[] = []
+    const bad: string[] = []
+    if (isOpen(foe, me)) good.push('target left open')
+    if (foe.prone) (close ? good : bad).push(close ? 'target Prone' : 'target Prone and not beside you')
+    if (me.hidden) good.push('unseen')
+    if (me.aiming) good.push('Steady Aim')
+    if (me.character.packTactics && this.alive.some((m) => m !== me && m.awake && m.turned === 0 && apart(m, foe) <= 1)) good.push('Pack Tactics')
+    if (foe.turned > 0) good.push('target turned')
+    if (foe.dodging) bad.push('target dodging')
+    if (me.sappedBy.size > 0) bad.push('Sapped')
+    if (me.prone) bad.push('you’re Prone')
+    if (me.poisoned) bad.push('Poisoned')
+    if (weapon?.clumsy) bad.push('weapon too heavy')
+    if (ranged && this.enemiesOf(me).some((e) => (e.hero || e.awake) && e.turned === 0 && apart(e, me) <= 1)) bad.push('enemy beside you')
+    if (weapon?.range && ranged && feet > weapon.range[0]) bad.push(`beyond ${weapon.range[0]} ft`)
+    const [up, down] = [good.join(', '), bad.join(', ')]
+    if (up && down) return { edge: 0, why: `Advantage (${up}) and Disadvantage (${down}) cancel out` }
+    return up ? { edge: 1, why: `Advantage: ${up}` } : down ? { edge: -1, why: `Disadvantage: ${down}` } : { edge: 0, why: '' }
   }
 
   /** Half Cover from a creature in the way. */
@@ -1171,7 +1190,7 @@ export class Game {
     const ranged = o.thrown || !o.weapon.melee
     return {
       name: o.weapon.name, bonus: me.mod(o.weapon.ability) + PROFICIENCY + (o.weapon.bonus ?? 0),
-      edge: this.edgeFor(me, foe, ranged, apart(me, foe) * 5, o.weapon), cover: ranged ? this.coverFor(me, foe) : 0,
+      ...this.edgeFor(me, foe, ranged, apart(me, foe) * 5, o.weapon), cover: ranged ? this.coverFor(me, foe) : 0,
       critOn: me.character.critOn ?? 20,
     }
   }
@@ -1180,10 +1199,11 @@ export class Game {
     const bonus = me.spellMod + PROFICIENCY + (me.character.spellBonus ?? 0)
     // Spiritual Weapon strikes from beside its target.
     if (spell.kind === 'spirit') {
-      return { name: spell.name, bonus, edge: foe.prone || isOpen(foe, me) ? 1 : 0, cover: 0, critOn: 20 }
+      const why = [foe.prone && 'target Prone', isOpen(foe, me) && 'target left open'].filter(Boolean).join(', ')
+      return { name: spell.name, bonus, edge: why ? 1 : 0, why: why && `Advantage: ${why}`, cover: 0, critOn: 20 }
     }
     return {
-      name: spell.name, bonus, edge: this.edgeFor(me, foe, !spell.melee, apart(me, foe) * 5),
+      name: spell.name, bonus, ...this.edgeFor(me, foe, !spell.melee, apart(me, foe) * 5),
       cover: spell.melee ? 0 : this.coverFor(me, foe), critOn: 20,
     }
   }
@@ -1203,7 +1223,7 @@ export class Game {
 
   /** The odds and average result of an option for the current actor, or null if it does no harm or healing. */
   preview(o: Option, foe: Actor | null, me = this.actor): Preview | null {
-    const sure = (average: number, dice: string): Preview => ({ chance: 1, average, dice, edge: 0, soak: 1, targets: 1, friends: 0 })
+    const sure = (average: number, dice: string): Preview => ({ chance: 1, average, dice, edge: 0, why: '', cover: 0, soak: 1, targets: 1, friends: 0 })
     if (o.kind === 'secondWind') return sure(5.5 + me.character.level, diceText([1, 10], me.character.level))
     if (o.kind === 'potion' || o.kind === 'greater') {
       const p = POTIONS[o.kind]
@@ -1229,7 +1249,7 @@ export class Game {
       const extra = weapon.extra && (!weapon.extra.onEdge || r.edge > 0) ? averageOf(weapon.extra.dice) * soaks(foe, weapon.extra.type) : 0
       const graze = weapon.mastery === 'Graze' ? Math.max(0, me.mod(weapon.ability)) : 0
       return {
-        chance, edge: r.edge, soak, targets: 1, friends: 0, dice: diceText(base, mod) + (sneak ? ` + ${sneak}d6` : ''),
+        chance, edge: r.edge, why: r.why, cover: r.cover, soak, targets: 1, friends: 0, dice: diceText(base, mod) + (sneak ? ` + ${sneak}d6` : ''),
         average: chance * (soak * (main + mod) + extra + this.averageBoon(me, foe)) + crit * (soak * main + extra) + (1 - chance) * graze * soak,
       }
     }
@@ -1249,7 +1269,7 @@ export class Game {
       const targets = caught.filter((a) => a.hero !== me.hero)
       const chanceOf = (m: Actor) => saveFailChance(m.saveBonus(spell.save!), me.dcOf(spell), this.saveEdge(m, spell.save!), m.lucky)
       return {
-        chance: chanceOf(foe), dice: diceText(dice, mod), edge: 0, soak, targets: targets.length, friends: caught.length - targets.length,
+        chance: chanceOf(foe), dice: diceText(dice, mod), edge: 0, why: '', cover: 0, soak, targets: targets.length, friends: caught.length - targets.length,
         average: targets.reduce((sum, m) => {
           const p = chanceOf(m)
           return sum + average * soaks(m, spell.type) * (p + (1 - p) * (spell.half ? 0.5 : weak))
@@ -1261,7 +1281,7 @@ export class Game {
     const crit = critChance(r.edge, me.lucky)
     const rays = spell.kind === 'rays' ? 3 : 1
     return {
-      chance, dice: `${rays > 1 ? `${rays} × ` : ''}${diceText(dice, mod)}`, edge: r.edge, soak, targets: 1, friends: 0,
+      chance, dice: `${rays > 1 ? `${rays} × ` : ''}${diceText(dice, mod)}`, edge: r.edge, why: r.why, cover: r.cover, soak, targets: 1, friends: 0,
       average: rays * soak * (chance * average + crit * averageOf(dice) + (1 - chance) * average * weak) + chance * this.averageBoon(me, foe),
     }
   }

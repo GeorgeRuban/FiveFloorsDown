@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { type Session, numberOf } from '../app/session'
+import type { Actor } from '../engine/actor'
 import { HEIGHT, type Item, type Point, type Tile, WIDTH, apart, at, inside, visibleFrom } from '../engine/floor'
 import { type Game, groupName } from '../engine/game'
-import { MONSTERS } from '../engine/monsters'
+import { ICON_SIZE, iconOf } from './icons'
 
 const CELL = 28
 /** Milliseconds for a token to slide to its new square. */
@@ -19,7 +20,9 @@ const RED = '#b3282d'
 
 interface Token {
   id: number
-  letter: string
+  path: Path2D
+  /** Tells it from others of its kind. */
+  mark: string
   from: Point
   to: Point
   since: number
@@ -63,7 +66,7 @@ export default function DungeonMap({ session }: { session: Session }) {
     for (const id of [...known.keys()]) if (!present.some((a) => a.id === id)) known.delete(id)
     for (const a of present) {
       const t = known.get(a.id)
-      if (!t) known.set(a.id, { id: a.id, letter: a.kind ? MONSTERS[a.kind].letter + numberOf(game, a) : a.name.trim()[0].toUpperCase(), from: a, to: { x: a.x, y: a.y }, since: 0 })
+      if (!t) known.set(a.id, { id: a.id, path: new Path2D(iconOf(a)), mark: a.kind ? numberOf(game, a) : initialOf(game, a), from: a, to: { x: a.x, y: a.y }, since: 0 })
       else if (t.to.x !== a.x || t.to.y !== a.y) {
         t.from = still ? a : place(t, now)
         t.to = { x: a.x, y: a.y }
@@ -99,7 +102,7 @@ export default function DungeonMap({ session }: { session: Session }) {
 
   const click = (e: React.MouseEvent) => {
     const p = squareAt(e)
-    if (!p || !game.herosTurn) return
+    if (!p || !session.yours) return
     if (session.walking) return session.stop()
     const who = game.inSight.find((m) => m.x === p.x && m.y === p.y)
     const friend = game.living.find((h) => h.x === p.x && h.y === p.y)
@@ -124,13 +127,18 @@ export default function DungeonMap({ session }: { session: Session }) {
         }}
         onPointerLeave={() => setHover(null)}
       />
-      <p className="map-note">{hint(game, hover)}</p>
+      <p className="map-note">{hint(session, hover)}</p>
     </div>
   )
 }
 
+/** An initial for a hero, if others in the party have the same picture. */
+const initialOf = (game: Game, a: Actor): string =>
+  game.party.some((h) => h !== a && h.character.className === a.character.className) ? a.name.trim()[0].toUpperCase() : ''
+
 /** What's under the pointer. */
-function hint(game: Game, p: Point | null): string {
+function hint(session: Session, p: Point | null): string {
+  const game = session.game!
   if (!p || !game.floor.seen[at(p.x, p.y)]) return `Floor ${game.depth}`
   const who = game.inSight.find((m) => m.x === p.x && m.y === p.y)
   if (who) {
@@ -139,7 +147,7 @@ function hint(game: Game, p: Point | null): string {
   }
   const friend = game.living.find((h) => h.x === p.x && h.y === p.y)
   if (friend && game.party.length > 1) return `${friend.name}, ${friend.hp}/${friend.maxHp} HP, AC ${friend.ac}`
-  const move = game.herosTurn ? game.moves.get(at(p.x, p.y)) : undefined
+  const move = session.yours ? game.moves.get(at(p.x, p.y)) : undefined
   if (move) return `Move ${move.feet} ft${move.risky ? ', provoking an Opportunity Attack' : ''}`
   const item = game.floor.items.find((i) => i.x === p.x && i.y === p.y)
   if (item) return { gold: 'Gold', potion: 'Potion of Healing', greater: 'Potion of Greater Healing', armor: 'Armor', weapon: 'A magic item' }[item.kind]
@@ -187,7 +195,7 @@ function draw(
   const top = Math.max(0, Math.floor(cam.y / CELL))
   const right = Math.min(WIDTH - 1, Math.ceil((cam.x + size.w) / CELL))
   const bottom = Math.min(HEIGHT - 1, Math.ceil((cam.y + size.h) / CELL))
-  const moves = game.herosTurn ? game.moves : new Map<number, { feet: number; risky: boolean }>()
+  const moves = session.yours ? game.moves : new Map<number, { feet: number; risky: boolean }>()
 
   for (let y = top; y <= bottom; y++) {
     for (let x = left; x <= right; x++) {
@@ -221,7 +229,7 @@ function draw(
   const target = session.target
   for (const m of game.inSight) {
     const t = tokens.get(m.id)
-    if (t) drawToken(ctx, place(t, now), t.letter, RED, m.awake, m.hp / m.maxHp, m === target)
+    if (t) drawToken(ctx, place(t, now), t, RED, m.awake, m.hp / m.maxHp, m === target)
   }
   const many = game.party.length > 1
   for (const h of [...game.party].sort((a, b) => Number(a === hero) - Number(b === hero))) {
@@ -229,7 +237,7 @@ function draw(
     // The dead of earlier floors were left there.
     if (h.dead ? h.x >= 0 : game.mode === 'dead') drawGrave(ctx, h)
     // Hollow means fallen.
-    else if (t) drawToken(ctx, place(t, now), t.letter, DARK, h.hp > 0, many ? h.hp / h.maxHp : 1, many && h === hero && game.herosTurn, '#2f8fd0')
+    else if (t) drawToken(ctx, place(t, now), t, DARK, h.hp > 0, many ? h.hp / h.maxHp : 1, many && h === hero && game.herosTurn, '#2f8fd0')
   }
 
   ctx.textAlign = 'center'
@@ -251,7 +259,7 @@ function draw(
   ctx.restore()
 }
 
-function drawToken(ctx: CanvasRenderingContext2D, p: Point, letter: string, color: string, solid: boolean, health: number, chosen: boolean, ring = '#e09a10'): void {
+function drawToken(ctx: CanvasRenderingContext2D, p: Point, { path, mark }: Token, color: string, solid: boolean, health: number, chosen: boolean, ring = '#e09a10'): void {
   const x = (p.x + 0.5) * CELL
   const y = (p.y + 0.5) * CELL
   if (chosen) {
@@ -262,18 +270,33 @@ function drawToken(ctx: CanvasRenderingContext2D, p: Point, letter: string, colo
     ctx.stroke()
   }
   ctx.beginPath()
-  ctx.arc(x, y, CELL * 0.38, 0, Math.PI * 2)
+  ctx.arc(x, y, CELL * 0.43, 0, Math.PI * 2)
   ctx.fillStyle = solid ? color : '#fff'
   ctx.fill()
   ctx.strokeStyle = color
   ctx.lineWidth = 2
   ctx.stroke()
+  ctx.save()
+  const size = CELL * 0.64
+  ctx.translate(x - size / 2, y - size / 2)
+  ctx.scale(size / ICON_SIZE, size / ICON_SIZE)
   ctx.fillStyle = solid ? '#fff' : color
-  ctx.font = `700 ${CELL * (letter.length > 1 ? 0.43 : 0.5)}px system-ui, sans-serif`
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  ctx.fillText(letter, x, y + 1)
-  ctx.textBaseline = 'alphabetic'
+  ctx.fill(path)
+  ctx.restore()
+  if (mark) {
+    ctx.beginPath()
+    ctx.arc(x + CELL * 0.33, y - CELL * 0.33, CELL * 0.21, 0, Math.PI * 2)
+    ctx.fillStyle = '#fff'
+    ctx.fill()
+    ctx.lineWidth = 1
+    ctx.stroke()
+    ctx.fillStyle = color
+    ctx.font = `700 ${CELL * 0.34}px system-ui, sans-serif`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(mark, x + CELL * 0.33, y - CELL * 0.32)
+    ctx.textBaseline = 'alphabetic'
+  }
   if (health < 1) {
     ctx.fillStyle = '#fff'
     ctx.fillRect(x - CELL * 0.4, y + CELL * 0.36, CELL * 0.8, 4)

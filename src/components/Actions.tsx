@@ -28,7 +28,8 @@ function OptionButton({ session, option: o, index }: { session: Session; option:
   if (p) {
     if (p.chance < 1) notes.push(pct(p.chance))
     notes.push(p.dice)
-    if (p.edge) notes.push(p.edge > 0 ? 'Advantage' : 'Disadvantage')
+    if (p.why) notes.push(p.why)
+    if (p.cover) notes.push(`+${p.cover} AC: someone in the way`)
     if (p.soak !== 1) notes.push(p.soak === 0 ? 'Immune' : p.soak < 1 ? 'Resisted' : 'Vulnerable')
     if (p.targets > 1) notes.push(`hits ${p.targets}`)
   }
@@ -62,7 +63,7 @@ function Helping({ session }: { session: Session }) {
   const { hero, living } = session.game!
   return (
     <section className="helping" aria-label="Who to help">
-      <h2>{hero.name} helps</h2>
+      <h2>Use healing and help on:</h2>
       <div className="options">
         {living.map((h) => (
           <button key={h.id} aria-pressed={h === session.friend} onClick={() => session.help(h.id)}>
@@ -81,6 +82,16 @@ export default function Actions({ session }: { session: Session }) {
 function Fighting({ session }: { session: Session }) {
   const game = session.game!
   if (!game.herosTurn) return <div className="actions"><p className="muted">{game.actor.name}’s turn…</p></div>
+  if (!session.yours) {
+    return (
+      <div className="actions">
+        <div className="turn-end">
+          <button onClick={() => session.setAuto(game.hero.id, false)}><kbd>C</kbd>Take over {game.hero.name}</button>
+          <span className="muted">The computer is playing {game.hero.name}.</span>
+        </div>
+      </div>
+    )
+  }
   if (game.hero.jaunting) return <div className="actions"><p><strong>Choose a square to teleport to.</strong></p></div>
   const all = session.options
   const actions = all.filter((o) => !isBonus(o))

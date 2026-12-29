@@ -30,7 +30,11 @@ function onKey(session: Session, e: KeyboardEvent): void {
       session.stop()
       return true
     }
-    if (!game.herosTurn) return !!way || e.key === ' '
+    if (e.key === 'c' && game.mode === 'combat' && game.herosTurn) {
+      session.setAuto(game.hero.id, !game.hero.auto)
+      return true
+    }
+    if (!session.yours) return !!way || e.key === ' '
     if (way) {
       session.nudge(...way)
       return true
@@ -127,6 +131,7 @@ export default function App() {
                   Arrows, numpad or <kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd> <kbd>y</kbd> <kbd>u</kbd> <kbd>b</kbd> <kbd>n</kbd> move, and attack
                   whoever is in the way. <kbd>1</kbd>–<kbd>9</kbd> choose an action, <kbd>t</kbd> the next target, <kbd>Space</kbd> ends the turn.
                   {!alone && <> <kbd>p</kbd> picks the next companion: to lead, or in a fight to help.</>}
+                  {' '}<kbd>c</kbd> hands whoever’s turn it is to the computer, or takes them back.
                 </p>
               </details>
             </div>
@@ -139,6 +144,8 @@ export default function App() {
         available at <a href="https://www.dndbeyond.com/srd">https://www.dndbeyond.com/srd</a>. The SRD 5.2.1 is licensed
         under the Creative Commons Attribution 4.0 International License, available at{' '}
         <a href="https://creativecommons.org/licenses/by/4.0/legalcode">https://creativecommons.org/licenses/by/4.0/legalcode</a>.
+        Icons made by Lorc, Delapouite and Caro Asercion, from <a href="https://game-icons.net">game-icons.net</a>, under{' '}
+        <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>.
       </footer>
     </div>
   )

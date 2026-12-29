@@ -14,7 +14,8 @@ earns XP, up to level 3. A bigger party meets more and tougher monsters, and fin
 - `x` explores until something turns up, `r` takes a Short Rest, `>` goes to the stairs and then down them.
 - In a fight, `1`–`9` choose an action, `t` changes target, `Space` ends the turn.
 - Monsters that haven't noticed you can be ambushed, or avoided.
-- With a party, you play everyone. Outside combat one of them leads and acts, and the others follow; click someone, or
+- With a party, you play everyone, unless you tick “Computer” beside a name: then the computer fights for them. Change it
+  whenever you like, even in the middle of their turn (`c`). You still choose what they do between fights. Outside combat one of them leads and acts, and the others follow; click someone, or
   press `p`, to change who. In a fight the same picks who gets your healing and other help.
 
 The game in progress is kept in the browser until it ends.
@@ -27,7 +28,8 @@ The game in progress is kept in the browser until it ends.
     npm run build
 
 `src/engine` holds the rules and knows nothing of the screen; `src/app` holds the state, and `src/components` draws it.
-`src/engine/bot.ts` plays by itself, for the tests.
+`src/engine/companion.ts` fights for the heroes the computer plays, and `src/engine/bot.ts` plays whole games by itself,
+for the tests.
 
 ## Where it departs from the rules
 
@@ -50,5 +52,8 @@ The game in progress is kept in the browser until it ends.
 This work includes material from the System Reference Document 5.2.1 ("SRD 5.2.1") by Wizards of the Coast LLC,
 available at https://www.dndbeyond.com/srd. The SRD 5.2.1 is licensed under the Creative Commons Attribution 4.0
 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode.
+
+Icons made by Lorc, Delapouite and Caro Asercion, from [game-icons.net](https://game-icons.net), licensed under
+[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Their backgrounds were removed.
 
 Floors are dug by [rot.js](https://github.com/ondras/rot.js) (BSD 3-Clause).

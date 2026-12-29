@@ -5,6 +5,8 @@ import { type Build, PRESETS, makeCharacter } from '../engine/build'
 import { FLOORS } from '../engine/floor'
 import { MAX_PARTY } from '../engine/game'
 import Creator from './Creator'
+import Icon from './Icon'
+import { ICONS } from './icons'
 
 const ADVICE: Record<string, string> = {
   Fighter: 'Hard to kill. The best choice for going alone.',
@@ -34,7 +36,7 @@ export default function Title({ session }: { session: Session }) {
     const full = place < 0 && session.chosen.length >= MAX_PARTY
     return (
       <li key={b.id} className={`panel ${place >= 0 ? 'chosen' : ''}`}>
-        <h3>{b.name}</h3>
+        <h3><Icon path={ICONS[b.className]} /> {b.name}</h3>
         <p>{c.species} {c.className}, {c.background}</p>
         <p><b>{c.hp}</b> HP · <b>{c.ac}</b> AC · {c.weapons.map((w) => w.name).filter((n) => !n.startsWith('True')).join(', ')}</p>
         {!own && <p className="muted">{ADVICE[b.className]}</p>}

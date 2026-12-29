@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest'
 import { Actor, type Hero } from './actor'
 import { monsterTurn } from './ai'
 import { botStep } from './bot'
+import { companionStep } from './companion'
 import {
   BACKGROUNDS, type Build, CLASSES, CLASS_NAMES, FEATS, type FeatId, PRESETS, SPECIES, STANDARD_ARRAY, STYLES, type StyleId,
   problems, spellsOn,
@@ -164,6 +165,20 @@ describe('fighting', () => {
     expect(game.preview(find(game, foes[1], 'javelin'), foes[1])!.chance).toBeCloseTo(0.8) // AC 8 + 2
     const b = room(Fighter, ['z@..z'])
     expect(b.game.preview(find(b.game, b.foes[1], 'javelin'), b.foes[1])!.edge).toBe(-1)
+  })
+
+  test('previews say why the odds are what they are', () => {
+    const why = (rows: string[], setup?: (g: Game) => void) => {
+      const { game, foes } = room([Rogue, Fighter], rows, setup)
+      const p = game.preview(find(game, foes[0], 'dagger'), foes[0])!
+      return [p.why, p.cover]
+    }
+    expect(why(['@..z..2'])).toEqual(['', 0])
+    expect(why(['@.2...z'])).toEqual(['Disadvantage: beyond 20 ft', 2])
+    expect(why(['z@..z.2'], (g) => g.monsters.reverse())).toEqual(['Disadvantage: enemy beside you', 0])
+    expect(why(['@.....z', '......2'], (g) => {
+      g.party[0].hidden = true
+    })).toEqual(['Advantage (unseen) and Disadvantage (beyond 20 ft) cancel out', 0])
   })
 
   test('Cleave hits a second enemy, without the ability modifier', () => {
@@ -538,6 +553,31 @@ describe('a party', () => {
     expect(me.failures).toBe(0)
   })
 
+  test('a computer companion spares friends, and gets the fallen up first', () => {
+    const burn = room([mage, Fighter], ['..2', '@g.', '...'])
+    companionStep(burn.game)
+    expect(burn.game.party[1].hp).toBe(12)
+    const { game, me } = room([Cleric, Fighter], ['@....2', '.....k'], (g) => {
+      g.party[1].hp = 0
+      g.party[0].freeSpells.clear()
+      g.party[0].slots = [0, 0]
+    })
+    companionStep(game)
+    expect(me.x).toBe(5) // to the fallen, with a potion
+    companionStep(game)
+    expect(game.party[1].hp).toBeGreaterThan(0)
+  })
+
+  test('a computer companion ends its turn, whatever has been done already', () => {
+    for (const build of [Fighter, Rogue, Cleric, Wizard]) {
+      const { game } = room([build, Fighter], ['@...z', '2...k'])
+      game.perform({ kind: 'dash' })
+      const { round, turn } = game
+      for (let i = 0; i < 20 && game.turn === turn && game.round === round; i++) companionStep(game)
+      expect(game.turn).not.toBe(turn)
+    }
+  })
+
   test('three failures kill, and the others fight on', () => {
     const { game, me } = room([Fighter, Cleric], ['@.2.O'], (g) => {
       Object.assign(g.party[0], { hp: 0, failures: 1 })
@@ -592,8 +632,8 @@ describe('a party', () => {
       }
       return sum
     })
-    for (const n of [2, 3, 4]) expect(xp[n - 1] / xp[0] / n).toBeGreaterThan(0.8)
-    for (const n of [2, 3, 4]) expect(xp[n - 1] / xp[0] / n).toBeLessThan(1.1)
+    for (const n of [2, 3, 4]) expect(xp[n - 1] / xp[0] / n).toBeGreaterThan(0.95)
+    for (const n of [2, 3, 4]) expect(xp[n - 1] / xp[0] / n).toBeLessThan(1.4)
   })
 
   test('a game saved before there were parties still loads', () => {

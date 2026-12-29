@@ -2,6 +2,7 @@
 import type { Actor, Hero } from '../engine/actor'
 import { monsterTurn } from '../engine/ai'
 import { type Build, PRESETS, goldFor, goldSpent } from '../engine/build'
+import { companionStep } from '../engine/companion'
 import { type Point, apart, at, canSee } from '../engine/floor'
 import { Game, MAX_PARTY, type Option, type PotionId, isBonus, isForFriend, isHarm, nameList } from '../engine/game'
 import { type PastRun, loadBuilds, loadPast, loadRun, saveBuilds, savePast, saveRun } from './saved'
@@ -15,6 +16,8 @@ export function numberOf(game: Game, m: Actor): string {
 /** Milliseconds between steps of a walk, and between monsters' turns. */
 const STEP = 45
 const MONSTER = 380
+/** Between the things a hero does when the computer plays them, so each can be followed. */
+const COMPANION = 550
 const MOST_PAST = 10
 
 export class Session {
@@ -106,6 +109,19 @@ export class Session {
     this.changed()
   }
 
+  /** Whether it's up to the player to do something. */
+  get yours(): boolean {
+    const { game } = this
+    return !!game?.herosTurn && !(game.mode === 'combat' && game.hero.auto)
+  }
+
+  /** Let the computer play a hero in fights, or take over, even in the middle of a turn. */
+  setAuto(id: number, on: boolean): void {
+    this.act((game) => {
+      game.party[id].auto = on
+    })
+  }
+
   /** Who the hero is aiming at: whoever was chosen, or else the nearest enemy in sight. */
   get target(): Actor | null {
     const { game } = this
@@ -129,13 +145,13 @@ export class Session {
   /** Whether anyone in the party could be helped now. */
   get canHelp(): boolean {
     const game = this.game!
-    return game.living.length > 1 && game.herosTurn && game.living.some((h) => h !== game.hero && game.options(null, h).some(isForFriend))
+    return game.living.length > 1 && this.yours && game.living.some((h) => h !== game.hero && game.options(null, h).some(isForFriend))
   }
 
   /** Pick a companion: to lead the way, or in a fight to be helped. */
   pick(id: number): void {
     const { game } = this
-    if (!game || !game.herosTurn) return
+    if (!game || !this.yours) return
     if (game.mode === 'combat') return this.help(id)
     this.walk = null
     this.act((g) => g.lead(id))
@@ -184,7 +200,7 @@ export class Session {
   }
 
   endTurn(): void {
-    if (this.game?.mode === 'combat' && this.game.herosTurn) this.act((game) => game.endTurn())
+    if (this.game?.mode === 'combat' && this.yours) this.act((game) => game.endTurn())
   }
 
   ambush(): void {
@@ -234,7 +250,7 @@ export class Session {
 
   goTo(p: Point): void {
     const { game } = this
-    if (!game || !game.herosTurn) return
+    if (!game || !this.yours) return
     if (game.mode === 'combat') {
       if (game.moves.has(at(p.x, p.y))) this.act((g) => g.move(p))
       return
@@ -248,7 +264,7 @@ export class Session {
   /** One step by keyboard, or a blow at whoever is there. */
   nudge(dx: number, dy: number): void {
     const { game } = this
-    if (!game || !game.herosTurn) return
+    if (!game || !this.yours) return
     this.walk = null
     const p = { x: game.hero.x + dx, y: game.hero.y + dy }
     const who = game.occupant(p.x, p.y)
@@ -279,16 +295,22 @@ export class Session {
   get delay(): number | null {
     if (!this.game || this.game.over) return null
     if (!this.game.herosTurn) return MONSTER
+    if (!this.yours) return COMPANION
     return this.walk ? STEP : null
   }
 
-  /** What happens by itself: a step of a walk, or a monster's turn. */
+  /** What happens by itself: a step of a walk, a monster's turn, or something done by a hero the computer plays. */
   tick(): void {
     const { game, walk } = this
     if (!game || game.over) return
     if (!game.herosTurn) {
       this.walk = null
       this.act(monsterTurn)
+      return
+    }
+    if (!this.yours) {
+      this.walk = null
+      this.act(companionStep)
       return
     }
     if (!walk) return
