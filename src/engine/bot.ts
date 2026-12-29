@@ -1,7 +1,8 @@
 /** Plays a whole game by itself, for the tests: exploring here, and fighting as in companion.ts. */
 import type { Hero } from './actor'
 import { companionStep, heals } from './companion'
-import type { Game, Option } from './game'
+import type { Option } from './fight'
+import type { Game } from './game'
 
 const WANTED = ['spiritual-weapon', 'scorching-ray', 'shatter', 'magic-missile', 'burning-hands', 'healing-word', 'guiding-bolt']
 

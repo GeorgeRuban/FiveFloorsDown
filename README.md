@@ -4,7 +4,7 @@ A roguelike in the browser that plays by the rules of Dungeons & Dragons (2024 r
 Document 5.2.1). Go down alone, or lead a party of up to four, through five generated floors to the ogres at the bottom.
 Death is final.
 
-Choose from four ready-made characters or create your own. You explore freely; once monsters notice you, everyone
+Choose from six ready-made characters or create your own. You explore freely; once monsters notice you, everyone
 rolls Initiative and takes full D&D turns, with movement, an action, a Bonus Action and reactions. Killing monsters
 earns XP, up to level 3. A bigger party meets more and tougher monsters, and finds more treasure.
 
@@ -27,12 +27,14 @@ The game in progress is kept in the browser until it ends.
     npm test
     npm run build
 
-`src/engine` holds the rules and knows nothing of the screen; `src/app` holds the state, and `src/components` draws it.
+`src/engine` holds the rules and knows nothing of the screen: `fight.ts` is combat, on the map in `grid.ts`, and `game.ts`
+adds the dungeon around it. `src/app` holds the state, and `src/components` draws it.
 `src/engine/companion.ts` fights for the heroes the computer plays, and `src/engine/bot.ts` plays whole games by itself,
 for the tests.
 
-The duel app, [D20 Combat](https://github.com/GeorgeRuban/DnDCombatApplet), uses `src/engine/build.ts` and what it
-needs, `src/app/builds.ts` and `src/components/Creator.tsx`, at a fixed version of this repository. Both keep characters
+The duel app, [D20 Combat](https://github.com/GeorgeRuban/DnDCombatApplet), uses `src/engine/build.ts`,
+`src/engine/fight.ts` and what they need, `src/app/builds.ts` and `src/components/Creator.tsx`, at a fixed version of this
+repository, so none of those may depend on `game.ts` or `floor.ts`. Both keep characters
 in the same place, so a character made in one is there in the other. Anything new that a character can have should reach
 the duel app no later than this one, or the duel app will drop characters that have it.
 
@@ -50,7 +52,10 @@ the duel app no later than this one, or the duel app will drop characters that h
 - Spells that need Concentration end with the fight, and thrown weapons are gathered after it.
 - Aid and Bless go to whoever you pick and then whoever is nearest, and Divine Spark can heal the Cleric who uses it.
 - Resistance is offered only against damage that enemies in sight can do.
-- Subclasses are fixed: Champion, Thief, Life Domain and Evoker. Some of their features have no use here and are left out.
+- Subclasses are fixed: Champion, Thief, Life Domain, Evoker, Berserker and Oath of Devotion. Some of their features have no use here and are left out.
+- A Rage that would run out is kept up with a Bonus Action by itself, if there's one left. Lay on Hands always heals as much
+  as it can, and doesn't cure poison.
+- A smite follows straight after the hit, before moving or doing anything else.
 - Hit Points at levels 2 and 3 use the average, not a roll.
 
 ## Credits

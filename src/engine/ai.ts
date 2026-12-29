@@ -1,7 +1,8 @@
 /** How monsters fight. */
 import type { Actor } from './actor'
-import { type Point, apart, at, canSee, pointOf, stepsFrom } from './floor'
-import type { Game, Option } from './game'
+import type { Option } from './fight'
+import type { Game } from './game'
+import { type Point, apart, at, canSee, pointOf, stepsFrom } from './grid'
 
 type Squares = ReturnType<Game['reach']>
 

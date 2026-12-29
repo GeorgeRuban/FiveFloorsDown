@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { type Session, numberOf } from '../app/session'
 import type { Actor } from '../engine/actor'
-import { HEIGHT, type Item, type Point, type Tile, WIDTH, apart, at, inside, visibleFrom } from '../engine/floor'
 import { type Game, groupName } from '../engine/game'
+import { HEIGHT, type Item, type Point, type Tile, WIDTH, apart, at, inside, visibleFrom } from '../engine/grid'
 import { ICON_SIZE, iconOf } from './icons'
 
 const CELL = 28

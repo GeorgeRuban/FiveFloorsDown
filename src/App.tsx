@@ -5,7 +5,7 @@ import DungeonMap from './components/DungeonMap'
 import HeroPanel, { FoePanel, PartyPanel } from './components/HeroPanel'
 import Log from './components/Log'
 import Title from './components/Title'
-import { nameList, withArticle } from './engine/game'
+import { nameList, withArticle } from './engine/fight'
 
 const DIRECTIONS: Record<string, [number, number]> = {
   ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0],

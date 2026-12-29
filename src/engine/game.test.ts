@@ -9,12 +9,14 @@ import {
 } from './build'
 import { ABILITIES, type Ability } from './characters'
 import { ARMOR, WEAPONS } from './equipment'
-import { FLOORS, HEIGHT, type Tile, WIDTH, at, canSee, makeFloor, pointOf, stepsFrom, walkable } from './floor'
-import { Game, type Option } from './game'
+import type { Option } from './fight'
+import { FLOORS, makeFloor } from './floor'
+import { Game } from './game'
+import { HEIGHT, type Tile, WIDTH, at, canSee, pointOf, stepsFrom, walkable } from './grid'
 import { MONSTERS } from './monsters'
 import { mulberry32, random, setRandomSource } from './rng'
 
-const { Fighter, Rogue, Cleric, Wizard } = PRESETS
+const { Fighter, Rogue, Cleric, Wizard, Barbarian, Paladin } = PRESETS
 
 /** Fix the coming dice: pairs of the number rolled and the sides of the die. */
 function rolls(...dice: [number, number][]): void {
@@ -288,6 +290,133 @@ describe('later levels', () => {
     rolls([19, 20], [1, 6], [1, 6], [1, 6], [1, 6], [1, 6], [1, 6], [1, 6], [1, 6])
     use(game, foes[0], 'greatsword')
     expect(foes[0].hp).toBe(68 - 7)
+  })
+
+  /** Without Savage Attacker, which rolls damage twice. */
+  const plain = (game: Game) => {
+    game.hero.character.savageAttacker = false
+  }
+
+  test('a Rage halves blows and adds to them, and lasts while it’s kept up', () => {
+    const { game, me, foes: [ogre] } = room(Barbarian, ['.@O.'], plain)
+    use(game, null, 'rage')
+    expect(me.left('rage')).toBe(1)
+    const boons = me.uses.get('giant')
+    me.uses.set('giant', 0)
+    ogre.hp = 60
+    rolls([10, 20], [6, 12])
+    use(game, ogre, 'greataxe')
+    expect(ogre.hp).toBe(60 - 6 - 3 - 2)
+    me.uses.set('giant', boons!)
+    game.endTurn()
+    expect(me.raging).toBe(1)
+    // An idle Bonus Action keeps it going, but one spent otherwise doesn't.
+    game.turn = 0
+    me.bonusUsed = false
+    game.endTurn()
+    expect(me.raging).toBe(1)
+    game.turn = 0
+    me.bonusUsed = true
+    game.endTurn()
+    expect(me.raging).toBe(0)
+  })
+
+  test('a Rage resists weapons but not fire, and allows no spells', () => {
+    const { game, me, foes: [ogre] } = room({ ...Barbarian, background: 'sage', plusTwo: 'con', plusOne: 'int', featSpells: ['fire-bolt', 'ray-of-frost', 'magic-missile'] }, ['.@O.'])
+    me.uses.set('giant', 0)
+    expect(game.options(ogre).some((o) => o.kind === 'spell')).toBe(true)
+    use(game, null, 'rage')
+    expect(game.options(ogre).some((o) => o.kind === 'spell')).toBe(false)
+    const hurt = (type: string) => {
+      me.hp = me.maxHp
+      ;(game as unknown as { damage(a: Actor, b: Actor, p: { amount: number; type: string }[], how: string): void }).damage(ogre, me, [{ amount: 8, type }], 'x')
+      return me.maxHp - me.hp
+    }
+    expect([hurt('bludgeoning'), hurt('fire')]).toEqual([4, 8])
+  })
+
+  test('Reckless Attack cuts both ways, and brings on a Frenzy', () => {
+    const { game, me, foes: [ogre] } = room(Barbarian, ['.@O.'], level(3))
+    plain(game)
+    me.uses.set('giant', 0)
+    use(game, null, 'rage')
+    use(game, null, 'reckless')
+    expect(me.actionUsed).toBe(false)
+    const axe = find(game, ogre, 'greataxe')
+    expect(game.preview(axe, ogre)!.why).toMatch(/reckless/)
+    ogre.hp = 60
+    rolls([3, 20], [15, 20], [6, 12], [4, 6], [5, 6])
+    game.perform(axe, ogre)
+    expect(ogre.hp).toBe(60 - 6 - 3 - 2 - 9)
+    const club = ogre.character.weapons.find((w) => w.melee)!
+    expect(game.preview({ kind: 'weapon', weapon: club, twoHanded: false, thrown: false, offhand: false } as Option, me, ogre)!.edge).toBe(1)
+    game.endTurn()
+    expect(me.reckless).toBe(true)
+    game.endTurn()
+    expect(me.reckless).toBe(false)
+  })
+
+  test('smites follow a melee hit, doubled for a critical one, and more against the dead', () => {
+    const { game, me, foes: [ogre] } = room(Paladin, ['.@O.'], level(2))
+    plain(game)
+    expect(() => find(game, ogre, 'divine-smite')).toThrow()
+    ogre.hp = 60
+    rolls([20, 20], [1, 8], [1, 8])
+    use(game, ogre, 'longsword')
+    expect(ogre.hp).toBe(60 - 2 - 3)
+    rolls([8, 8], [8, 8], [8, 8], [8, 8])
+    use(game, ogre, 'divine-smite')
+    expect(ogre.hp).toBe(60 - 5 - 32)
+    // The first is free each day.
+    expect(me.slots[0]).toBe(2)
+    expect(() => find(game, ogre, 'searing-smite')).toThrow()
+    const other = room(Paladin, ['.@z.'], level(2))
+    plain(other.game)
+    other.foes[0].hp = 60
+    rolls([15, 20], [1, 8])
+    use(other.game, other.foes[0], 'longsword')
+    expect(other.game.preview(find(other.game, other.foes[0], 'divine-smite'), other.foes[0])!.dice).toBe('3d8')
+  })
+
+  test('a Searing Smite burns until a save', () => {
+    const { game, me, foes: [ogre] } = room(Paladin, ['.@O.'], plain)
+    ogre.hp = 60
+    rolls([15, 20], [1, 8], [6, 6])
+    use(game, ogre, 'longsword')
+    use(game, ogre, 'searing-smite')
+    expect(me.slots[0]).toBe(1)
+    expect(ogre.hp).toBe(60 - 4 - 6)
+    rolls([5, 6], [2, 20])
+    game.endTurn()
+    expect(ogre.hp).toBe(60 - 10 - 5)
+    expect(ogre.burning).not.toBeNull()
+    game.turn = 0
+    rolls([1, 6], [19, 20])
+    game.endTurn()
+    expect(ogre.burning).toBeNull()
+  })
+
+  test('Lay on Hands heals from a pool, and Heroism and Sacred Weapon help', () => {
+    const { game, me, foes: [ogre] } = room([Paladin, Fighter], ['.@2O.'], level(3))
+    const friend = game.party[1]
+    friend.hp = 10
+    game.perform(game.options(null, friend).find((o) => o.kind === 'layOnHands')!, null, friend)
+    expect(friend.hp).toBe(Math.min(friend.maxHp, 25))
+    expect(me.left('hands')).toBe(15 - (friend.hp - 10))
+    use(game, null, 'heroism')
+    expect(me.concentration).toBe('heroism')
+    me.actionUsed = false
+    me.x = ogre.x + 1
+    const before = game.preview(find(game, ogre, 'longsword'), ogre)!.chance
+    use(game, null, 'sacredWeapon')
+    expect(game.preview(find(game, ogre, 'longsword'), ogre)!.chance).toBeCloseTo(before + 0.1)
+    expect(me.left('channel')).toBe(1)
+  })
+
+  test('an oath’s own spells don’t use up choices', () => {
+    const { me } = room({ ...Paladin, spells: ['divine-smite', 'heroism'] }, ['@'], level(2), false)
+    expect(me.newSpells).toBe(2)
+    expect(room(Paladin, ['@'], level(2), false).me.newSpells).toBe(1)
   })
 
   test('Steady Aim keeps a rogue still and lets it Sneak Attack', () => {

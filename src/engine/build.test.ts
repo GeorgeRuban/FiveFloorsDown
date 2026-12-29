@@ -5,7 +5,7 @@ import {
 import { ABILITIES, type Ability, type Character } from './characters'
 import { averageBestOfTwo, averageOf, critChance } from './dice'
 
-const { Fighter, Rogue, Cleric, Wizard } = PRESETS
+const { Fighter, Rogue, Cleric, Wizard, Barbarian, Paladin } = PRESETS
 
 describe('building', () => {
   test('the ready-made characters come out as they were written by hand', () => {
@@ -15,10 +15,13 @@ describe('building', () => {
       [10, 14, 30, 0, undefined, 8, 17, 15, 13, 12, 10],
       [11, 16, 30, 2, 'wis', 13, 12, 14, 8, 17, 11],
       [8, 15, 30, 2, 'int', 8, 14, 14, 17, 12, 10],
+      [14, 14, 35, 0, undefined, 17, 14, 14, 8, 12, 10],
+      [12, 18, 30, 2, 'cha', 17, 10, 14, 8, 12, 14],
     ])
     const weapons = CHARACTERS.flatMap((c) => c.weapons.map((w) => `${w.name} ${w.dice.join('d')} ${w.ability} ${w.mastery ?? '-'} ${w.count ?? 1}`))
     expect(weapons.sort()).toEqual([
-      'Dagger 1d4 dex - 2', 'Dagger 1d4 dex - 4', 'Flail 1d8 str Sap 1', 'Greatsword 2d6 str Graze 1', 'Javelin 1d6 str Slow 8',
+      'Dagger 1d4 dex - 2', 'Dagger 1d4 dex - 4', 'Flail 1d8 str Sap 1', 'Greataxe 1d12 str Cleave 1',
+      'Greatsword 2d6 str Graze 1', 'Handaxe 1d6 str Vex 4', 'Javelin 1d6 str Slow 6', 'Javelin 1d6 str Slow 8', 'Longsword 1d8 str Sap 1',
       'Mace 1d6 str - 1', 'Quarterstaff 1d8 str - 1', 'Shortbow 1d6 dex Vex 1', 'Shortsword 1d6 dex Vex 1',
     ])
     for (const b of Object.values(PRESETS)) expect(problems(b)).toEqual([])
@@ -46,7 +49,22 @@ describe('building', () => {
     expect(wrong({ spells: ['fire-bolt'] })).toMatch(/Fighter/)
     expect(wrong({ masteries: ['mace'] }, Cleric)).toMatch(/master/)
     expect(wrong({ spells: ['shatter'] }, Wizard)).toMatch(/level 3/)
-    expect(wrong({ style: 'archery' }, Rogue)).toMatch(/Only a Fighter/)
+    expect(wrong({ style: 'archery' }, Rogue)).toMatch(/no Fighting Style/)
+    expect(wrong({ masteries: ['shortbow'], weapons: { shortbow: 1 } }, Barbarian)).toMatch(/only master melee/)
+    expect(wrong({ armor: 'chain-mail' }, Barbarian)).toMatch(/trained/)
+    expect(wrong({ style: null }, Paladin)).toMatch(/Choose a Fighting Style/)
+  })
+
+  test('Barbarians and Paladins grow', () => {
+    // Unarmored Defense, with or without a shield, unless armor is better.
+    expect(makeCharacter({ ...Barbarian, weapons: { handaxe: 1 }, shield: true }).ac).toBe(16)
+    expect(makeCharacter({ ...Barbarian, armor: 'chain-shirt' }).ac).toBe(15)
+    expect([1, 2, 3].map((n) => makeCharacter(Barbarian, n).pools.rage)).toEqual([2, 2, 3])
+    // The Paladin's Fighting Style comes at level 2.
+    expect([1, 2, 3].map((n) => makeCharacter(Paladin, n).ac)).toEqual([18, 19, 19])
+    expect([1, 2, 3].map((n) => makeCharacter(Paladin, n).slots[0])).toEqual([2, 2, 3])
+    expect([1, 2, 3].map((n) => makeCharacter(Paladin, n).pools.hands)).toEqual([5, 10, 15])
+    expect(makeCharacter(Paladin, 3).spells.map((s) => s.id)).toEqual(expect.arrayContaining(['divine-smite', 'protection', 'shield-of-faith']))
   })
 
   test('armor class, speed and hit points', () => {

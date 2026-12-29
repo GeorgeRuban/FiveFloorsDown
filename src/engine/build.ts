@@ -10,7 +10,7 @@ import {
 import { ARMOR, type ArmorKind, SHIELD_COST, WEAPONS, type WeaponItem } from './equipment'
 import { SPELLS, type SpellItem, type SpellList, resistances, spellItem } from './spells'
 
-export type ClassName = 'Fighter' | 'Rogue' | 'Cleric' | 'Wizard'
+export type ClassName = 'Fighter' | 'Rogue' | 'Cleric' | 'Wizard' | 'Barbarian' | 'Paladin'
 export type FeatId = 'alert' | 'savage-attacker' | 'magic-initiate-cleric' | 'magic-initiate-wizard'
 export const MAX_NAME = 40
 
@@ -29,7 +29,7 @@ export interface Build {
   /** The background gives +2 and +1; if both are null, +1 to all three of its abilities. */
   plusTwo: Ability | null
   plusOne: Ability | null
-  /** Fighters only. */
+  /** For Fighters, and Paladins from level 2. */
   style: StyleId | null
   armor: string | null
   shield: boolean
@@ -69,13 +69,17 @@ interface ClassInfo {
   armor: ArmorKind[]
   shields: boolean
   masteries: number
+  /** Whether a weapon's mastery can be learned, if not any it wields. */
+  masters?: (w: WeaponItem) => boolean
+  /** The level a Fighting Style comes at. */
+  styleAt?: number
   spells?: { list: SpellList; ability: Ability; cantrips: number; prepared: number; slots: [number, number][] }
   wields: (w: WeaponItem) => boolean
 }
 
 export const CLASSES: Record<ClassName, ClassInfo> = {
   Fighter: {
-    hitDie: 10, saves: ['str', 'con'], gold: 155, armor: ['light', 'medium', 'heavy'], shields: true, masteries: 3,
+    hitDie: 10, saves: ['str', 'con'], gold: 155, armor: ['light', 'medium', 'heavy'], shields: true, masteries: 3, styleAt: 1,
     wields: () => true,
   },
   Rogue: {
@@ -92,6 +96,15 @@ export const CLASSES: Record<ClassName, ClassInfo> = {
     hitDie: 6, saves: ['int', 'wis'], gold: 55, armor: [], shields: false, masteries: 0,
     spells: { list: 'Wizard', ability: 'int', cantrips: 3, prepared: 4, slots: [[2, 0], [3, 0], [4, 2]] },
     wields: (w) => !w.martial,
+  },
+  Barbarian: {
+    hitDie: 12, saves: ['str', 'con'], gold: 75, armor: ['light', 'medium'], shields: true, masteries: 2,
+    wields: () => true, masters: (w) => w.melee,
+  },
+  Paladin: {
+    hitDie: 10, saves: ['wis', 'cha'], gold: 150, armor: ['light', 'medium', 'heavy'], shields: true, masteries: 2, styleAt: 2,
+    spells: { list: 'Paladin', ability: 'cha', cantrips: 0, prepared: 2, slots: [[2, 0], [2, 0], [3, 0]] },
+    wields: () => true,
   },
 }
 export const CLASS_NAMES = Object.keys(CLASSES) as ClassName[]
@@ -238,8 +251,8 @@ export function problems(b: Build): string[] {
   if (raised.length === 1 || (raised.length === 2 && raised[0] === raised[1])) out.push('Raise two different abilities, by 2 and by 1.')
   if (raised.some((a) => !background.abilities.includes(a))) out.push(`${background.name} can’t raise that ability.`)
 
-  if (b.className === 'Fighter' && !b.style) out.push('Choose a Fighting Style.')
-  if (b.className !== 'Fighter' && b.style) out.push('Only a Fighter has a Fighting Style.')
+  if (cls.styleAt && !b.style) out.push('Choose a Fighting Style.')
+  if (!cls.styleAt && b.style) out.push(`A ${b.className} has no Fighting Style.`)
   const armor = ARMOR.find((a) => a.id === b.armor)
   if (armor && !cls.armor.includes(armor.kind)) out.push(`A ${b.className} isn’t trained in ${armor.name}.`)
   if (b.shield && !cls.shields) out.push(`A ${b.className} isn’t trained with shields.`)
@@ -250,6 +263,7 @@ export function problems(b: Build): string[] {
     if (b.shield && w.twoHanded) out.push(`The ${w.name} needs two hands, so it can’t be used with a shield.`)
   }
   if (b.masteries.length > cls.masteries) out.push(`A ${b.className} can master ${cls.masteries} kinds of weapon.`)
+  if (cls.masters && b.masteries.some((id) => !cls.masters!(WEAPONS.find((w) => w.id === id)!))) out.push(`A ${b.className} can only master melee weapons.`)
   if (goldSpent(b) > goldFor(b)) out.push(`The equipment costs ${goldSpent(b)} GP, and there are only ${goldFor(b)}.`)
 
   const check = (ids: string[], list: SpellList | undefined, cantrips: number, prepared: number, source: string) => {
@@ -301,8 +315,11 @@ function makeWeapon(item: WeaponItem, b: Build, scores: Record<Ability, number>,
   return w
 }
 
-/** Spells the Life Domain always has ready from level 3. */
-const LIFE_SPELLS = ['aid', 'bless', 'cure-wounds']
+/** Spells a class always has ready from some level, besides those it chooses: at level 3, the Life Domain's and the Oath of Devotion's. */
+export const ALWAYS_READY: Partial<Record<ClassName, Record<number, string[]>>> = {
+  Cleric: { 3: ['aid', 'bless', 'cure-wounds'] },
+  Paladin: { 2: ['divine-smite'], 3: ['protection', 'shield-of-faith'] },
+}
 
 export const hitDieOf = (b: Build): number => CLASSES[b.className].hitDie
 
@@ -311,8 +328,9 @@ export const hitDieOf = (b: Build): number => CLASSES[b.className].hitDie
  * equipment and spells. `magic` is the bonus of magic weapons, by id, and of a
  * wand.
  */
-export function makeCharacter(b: Build, level = 1, magic: Record<string, number> = {}): Character {
-  const cls = CLASSES[b.className]
+export function makeCharacter(from: Build, level = 1, magic: Record<string, number> = {}): Character {
+  const cls = CLASSES[from.className]
+  const b = level < (cls.styleAt ?? 1) ? { ...from, style: null } : from
   const species = SPECIES[b.species]
   const background = BACKGROUNDS[b.background]
   const scores = finalScores(b)
@@ -320,7 +338,7 @@ export function makeCharacter(b: Build, level = 1, magic: Record<string, number>
   const feats = new Set<FeatId>([background.feat])
   if (b.species === 'human' && b.humanFeat) feats.add(b.humanFeat)
   const known = knownSpells(b)
-  if (b.className === 'Cleric' && level >= 3) for (const id of LIFE_SPELLS) known.add(id)
+  for (const [from, ids] of Object.entries(ALWAYS_READY[b.className] ?? {})) if (level >= +from) for (const id of ids) known.add(id)
   const lineage = species.lineages && b.lineage ? species.lineages[b.lineage] : null
   const traits: string[] = []
 
@@ -330,10 +348,12 @@ export function makeCharacter(b: Build, level = 1, magic: Record<string, number>
   let ac = armor
     ? armor.ac + (armor.kind === 'light' ? mod('dex') : armor.kind === 'medium' ? Math.min(2, mod('dex')) : 0)
     : (mageArmor ? 13 : 10) + mod('dex')
+  const unarmored = b.className === 'Barbarian' && !armor && 10 + mod('dex') + mod('con') > ac
+  if (unarmored) ac = 10 + mod('dex') + mod('con')
   if (b.shield) ac += 2
-  const defense = b.className === 'Fighter' && b.style === 'defense' && !!armor
+  const defense = b.style === 'defense' && !!armor
   if (defense) ac += 1
-  const worn = [armor?.name ?? (mageArmor ? 'Mage Armor' : 'No armor')]
+  const worn = [armor?.name ?? (unarmored ? 'Unarmored Defense' : mageArmor ? 'Mage Armor' : 'No armor')]
   if (b.shield) worn.push('shield')
   if (defense) worn.push('Defense style')
 
@@ -440,6 +460,31 @@ export function makeCharacter(b: Build, level = 1, magic: Record<string, number>
       traits.push('Evoker: damaging cantrips do half damage even when they miss')
     }
   }
+  if (b.className === 'Barbarian') {
+    c.pools.rage = level >= 3 ? 3 : 2
+    traits.push(`Rage: a Bonus Action for Resistance to bludgeoning, piercing and slashing damage and +2 damage with Strength, ${level >= 3 ? 'three times' : 'twice'}; a Short Rest restores one. It lasts while you attack or spend a Bonus Action each turn, and allows no spells`)
+    if (!armor) traits.push('Unarmored Defense: AC 10 + Dexterity + Constitution')
+    if (level >= 2) {
+      c.dangerSense = c.reckless = true
+      traits.push('Danger Sense: Advantage on Dexterity saving throws', 'Reckless Attack: Advantage on Strength attacks until your next turn, but attacks against you have it too')
+    }
+    if (level >= 3) {
+      c.frenzy = true
+      traits.push('Frenzy: 2d6 more damage on the first hit of your turn when reckless in a Rage')
+    }
+  }
+  if (b.className === 'Paladin') {
+    c.pools.hands = 5 * level
+    traits.push(`Lay on Hands: heal ${5 * level} HP in all between Long Rests, by touch as a Bonus Action`)
+    if (level >= 2) {
+      freeSpells.push('divine-smite')
+      traits.push('Paladin’s Smite: cast Divine Smite once without a slot between Long Rests')
+    }
+    if (level >= 3) {
+      c.pools.channel = 2
+      traits.push('Sacred Weapon: Channel Divinity adds your Charisma modifier to attack rolls with a melee weapon for the fight, twice; a Short Rest restores one')
+    }
+  }
   if (c.slots[0]) traits.push('At most one spell slot spent per turn')
   if (c.shield) traits.push('Shield: a Reaction for +5 AC until your next turn')
   if (mageArmor) traits.push('Mage Armor is cast after each Long Rest')
@@ -474,7 +519,7 @@ export function makeCharacter(b: Build, level = 1, magic: Record<string, number>
   for (const f of feats) {
     if (!FEATS[f].list) traits.push(`${FEATS[f].name}: ${FEATS[f].note}`)
   }
-  for (const id of freeSpells) traits.push(`Magic Initiate: cast ${spellItem(id)!.name} once without a slot between Long Rests`)
+  for (const id of freeSpells) if (id !== 'divine-smite') traits.push(`Magic Initiate: cast ${spellItem(id)!.name} once without a slot between Long Rests`)
   return c
 }
 
@@ -509,6 +554,17 @@ export const PRESETS: Record<ClassName, Build> = {
     weapons: { dagger: 2, quarterstaff: 1 },
     spells: ['fire-bolt', 'ray-of-frost', 'shocking-grasp', 'burning-hands', 'thunderwave', 'shield', 'mage-armor'],
     featSpells: ['magic-missile'],
+  },
+  Barbarian: {
+    ...blank, id: 'barbarian', name: 'Korga Stonehide', className: 'Barbarian', species: 'goliath', lineage: 'stone', background: 'soldier',
+    scores: { str: 15, dex: 14, con: 13, int: 8, wis: 12, cha: 10 }, plusTwo: 'str', plusOne: 'con',
+    weapons: { greataxe: 1, handaxe: 4 }, masteries: ['greataxe', 'handaxe'],
+  },
+  Paladin: {
+    ...blank, id: 'paladin', name: 'Vaskar Goldenscale', className: 'Paladin', species: 'dragonborn', lineage: 'gold', background: 'soldier',
+    scores: { str: 15, dex: 10, con: 13, int: 8, wis: 12, cha: 14 }, plusTwo: 'str', plusOne: 'con',
+    style: 'defense', armor: 'chain-mail', shield: true, weapons: { longsword: 1, javelin: 6 }, masteries: ['longsword', 'javelin'],
+    spells: ['searing-smite', 'heroism'],
   },
 }
 

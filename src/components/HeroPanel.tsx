@@ -21,6 +21,11 @@ function conditions(a: Actor): string[] {
   if (a.disengaged) out.push('Disengaged')
   if (a.hidden) out.push('Hidden')
   if (a.shieldUp) out.push('Shield')
+  if (a.raging) out.push('Raging')
+  if (a.reckless) out.push('Reckless')
+  if (a.favored) out.push('Divine Favor')
+  if (a.sacred != null) out.push('Sacred Weapon')
+  if (a.burning) out.push('On fire')
   for (const id of a.wards.keys()) out.push(id === 'bless' ? 'Blessed' : spell(id))
   if (a.concentration) out.push(`Concentrating on ${spell(a.concentration)}`)
   return out
@@ -51,9 +56,9 @@ function resources(session: Session): string[] {
   const out = [`${gold} GP`, `${potions.potion} Potion${potions.potion === 1 ? '' : 's'} of Healing`]
   if (potions.greater) out.push(`${potions.greater} of Greater Healing`)
   if (c.slots[0]) out.push(`Spell slots ${hero.slots[0]}/${c.slots[0]}${c.slots[1] ? ` and ${hero.slots[1]}/${c.slots[1]} of level 2` : ''}`)
-  if (c.freeSpells.length) out.push(`Magic Initiate ${hero.freeSpells.size ? 'ready' : 'used'}`)
+  for (const id of c.freeSpells) out.push(`Free ${spellItem(id)!.name} ${hero.freeSpells.has(id) ? 'ready' : 'used'}`)
   const names: Record<string, string> = {
-    secondWind: 'Second Wind', actionSurge: 'Action Surge', channel: 'Channel Divinity', rush: 'Adrenaline Rush', giant: 'Giant’s boon', breath: 'Breath Weapon',
+    rage: 'Rage', hands: 'Lay on Hands', secondWind: 'Second Wind', actionSurge: 'Action Surge', channel: 'Channel Divinity', rush: 'Adrenaline Rush', giant: 'Giant’s boon', breath: 'Breath Weapon',
   }
   for (const [pool, name] of Object.entries(names)) if (c.pools[pool]) out.push(`${name} ${hero.left(pool)}/${c.pools[pool]}`)
   if (c.relentless) out.push(`Relentless Endurance ${hero.relentlessLeft ? 'ready' : 'used'}`)

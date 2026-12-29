@@ -1,7 +1,8 @@
 /** How the computer fights for a hero: sensibly, sparing friends and looking after the fallen. */
 import type { Actor, Hero } from './actor'
-import { type Point, apart, canSee, pointOf, stepsFrom, at } from './floor'
-import { type Game, type Option, isBonus, isHarm } from './game'
+import { type Option, isBonus, isHarm } from './fight'
+import type { Game } from './game'
+import { type Point, apart, canSee, pointOf, stepsFrom, at } from './grid'
 import { random } from './rng'
 
 /** Rounds after which a fight has surely got stuck. */
@@ -16,13 +17,15 @@ export function companionStep(game: Game): void {
   const { hero } = game
   const foes = game.inSight.filter((m) => m.awake)
   if (hero.jaunting) return jump(game, foes)
-  if (help(game) || bless(game, foes)) return
+  if (help(game) || prepare(game, foes)) return
   const best = plan(game, foes)
   if (best) {
     if (best.from) return void game.move(best.from)
     const free = game.options(null)
     const aim = free.find((o) => o.kind === 'steadyAim')
     if (aim && game.preview(best.o, best.foe)!.edge === 0) return game.perform(aim)
+    const ready = brace(free, hero, best, foes)
+    if (ready) return game.perform(ready)
     return game.perform(best.o, best.foe)
   }
   const surge = game.options(null).find((o) => o.kind === 'actionSurge')
@@ -31,6 +34,9 @@ export function companionStep(game: Game): void {
     const to = retreat(game, foes)
     return to ? void game.move(to) : game.endTurn()
   }
+  // Out of reach of everyone: a good time for a spell that takes an action.
+  const ward = game.options(null).find((o) => o.kind === 'spell' && ['protection', 'heroism'].includes(o.spell.id))
+  if (ward && !hero.concentration && foes.length) return game.perform(ward)
   const to = nearer(game, foes)
   if (to) return void game.move(to)
   // Nobody can get at anybody, perhaps for a fallen friend in a corridor: make room, so the fight can go on.
@@ -53,6 +59,7 @@ function help(game: Game): boolean {
     if (h.hp > 0 || h === hero) continue
     // Go to them, if there's something to give them.
     const has = (!hero.bonusUsed && game.potions.potion + game.potions.greater > 0)
+      || (!hero.bonusUsed && hero.left('hands') > 0)
       || (!hero.actionUsed && hero.character.spells.some((s) => s.id === 'cure-wounds' && hero.canPayFor(s)))
     const beside = [...game.moves].map(([i, m]) => ({ ...m, p: pointOf(i) })).filter((m) => !m.risky && apart(m.p, h) <= 1 && canSee(game.floor, m.p, h))
     if (has && apart(hero, h) > 1 && beside.length) {
@@ -67,6 +74,35 @@ function help(game: Game): boolean {
     }
   }
   return false
+}
+
+/** Hit Points worth of enemies that make it worth getting ready for a proper fight. */
+const HARD = 15
+
+/** Get ready before attacking: into a Rage, or with Bless. Returns whether anything was done. */
+function prepare(game: Game, foes: Actor[]): boolean {
+  const { hero } = game
+  const rage = game.options(null).find((o) => o.kind === 'rage')
+  // Within a turn's walk of someone, unless it's hardly a fight.
+  if (rage && foes.some((f) => apart(f, hero) * 5 <= hero.speed + 5) && foes.reduce((n, f) => n + f.hp, 0) >= Math.min(HARD, hero.hp)) {
+    game.perform(rage)
+    return true
+  }
+  return bless(game, foes)
+}
+
+/** What takes no action but makes the attack about to be made better, if it's worth it. */
+function brace(free: Option[], hero: Hero, best: Plan, foes: Actor[]): Option | undefined {
+  if (best.o.kind !== 'weapon') return
+  const { weapon, thrown } = best.o
+  const left = foes.reduce((n, f) => n + f.hp, 0)
+  if (weapon.melee && !thrown && left >= HARD) {
+    const sacred = free.find((o) => o.kind === 'sacredWeapon')
+    if (sacred) return sacred
+  }
+  // Being easier to hit matters less in a Rage, and not at all if nobody will be left.
+  const bold = hero.raging > 0 || (foes.length === 1 && left <= 10)
+  return weapon.ability === 'str' && bold ? free.find((o) => o.kind === 'reckless') : undefined
 }
 
 /** Bless is worth its action when there's plenty of fighting ahead and friends to share it. */
@@ -100,6 +136,8 @@ function plan(game: Game, foes: Actor[]): Plan | null {
       for (const o of game.options(foe)) {
         if (!isHarm(o)) continue
         const p = game.preview(o, foe)!
+        // A smite is wasted on someone nearly dead.
+        if (o.kind === 'spell' && o.spell.kind === 'smite' && foe.hp < 5) continue
         // Finishing someone off is worth more than the damage it does, slots are worth saving, and friends worth sparing.
         const value = Math.min(p.average, foe.hp * p.targets) + (p.average >= foe.hp ? 3 : 0)
           - (o.kind === 'spell' && o.spell.level > 0 ? 2 : 0) - p.friends * 10
@@ -161,4 +199,4 @@ function jump(game: Game, foes: Actor[]): void {
 
 /** Whether an option gives Hit Points back to a friend. */
 export const heals = (o: Option, me: Hero, friend: Hero): boolean =>
-  ['potion', 'greater'].includes(o.kind) || (o.kind === 'secondWind' && me === friend) || (o.kind === 'spell' && ['heal', 'preserve'].includes(o.spell.kind))
+  ['potion', 'greater', 'layOnHands'].includes(o.kind) || (o.kind === 'secondWind' && me === friend) || (o.kind === 'spell' && ['heal', 'preserve'].includes(o.spell.kind))

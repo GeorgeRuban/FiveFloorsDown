@@ -1,7 +1,7 @@
 /** Cantrips and spells of levels 1 and 2 from SRD 5.2.1 that matter in a fight. */
 import type { Spell } from './characters'
 
-export type SpellList = 'Cleric' | 'Wizard'
+export type SpellList = 'Cleric' | 'Paladin' | 'Wizard'
 
 /** A spell to choose. Those with no `cast` work some other way; `note` says how. */
 export interface SpellItem {
@@ -15,6 +15,8 @@ export interface SpellItem {
 
 const cleric: SpellList[] = ['Cleric']
 const wizard: SpellList[] = ['Wizard']
+const paladin: SpellList[] = ['Paladin']
+const both: SpellList[] = ['Cleric', 'Paladin']
 
 export const SPELLS: SpellItem[] = [
   {
@@ -61,7 +63,7 @@ export const SPELLS: SpellItem[] = [
     cast: { time: 'action', range: 5, kind: 'save', dice: [2, 10], up: 1, type: 'necrotic', save: 'con', half: true },
   },
   {
-    id: 'cure-wounds', name: 'Cure Wounds', level: 1, lists: cleric, note: 'heal 2d8 + modifier',
+    id: 'cure-wounds', name: 'Cure Wounds', level: 1, lists: both, note: 'heal 2d8 + modifier',
     cast: { time: 'action', range: 5, kind: 'heal', dice: [2, 8], up: 2 },
   },
   {
@@ -69,12 +71,32 @@ export const SPELLS: SpellItem[] = [
     cast: { time: 'bonus', range: 60, kind: 'heal', dice: [2, 4], up: 2 },
   },
   {
-    id: 'shield-of-faith', name: 'Shield of Faith', level: 1, lists: cleric, note: '+2 AC as a Bonus Action, Concentration',
+    id: 'shield-of-faith', name: 'Shield of Faith', level: 1, lists: both, note: '+2 AC as a Bonus Action, Concentration',
     cast: { time: 'bonus', range: 60, kind: 'concentration', note: '+2 AC, Concentration' },
   },
   {
-    id: 'bless', name: 'Bless', level: 1, lists: cleric, note: '+1d4 to attack rolls and saves, Concentration',
+    id: 'bless', name: 'Bless', level: 1, lists: both, note: '+1d4 to attack rolls and saves, Concentration',
     cast: { time: 'action', range: 30, kind: 'concentration', note: '+1d4 to attacks and saves, Concentration' },
+  },
+  {
+    id: 'divine-smite', name: 'Divine Smite', level: 1, lists: paladin, note: '2d8 radiant more from a melee hit, 3d8 against undead, as a Bonus Action',
+    cast: { time: 'bonus', range: 5, kind: 'smite', melee: true, dice: [2, 8], up: 1, type: 'radiant', note: 'added to the hit you just made' },
+  },
+  {
+    id: 'searing-smite', name: 'Searing Smite', level: 1, lists: paladin, note: '1d6 fire more from a melee hit and again each turn until a Constitution save, as a Bonus Action',
+    cast: { time: 'bonus', range: 5, kind: 'smite', melee: true, dice: [1, 6], up: 1, type: 'fire', rider: 'burn', save: 'con', note: 'added to the hit you just made, then burns' },
+  },
+  {
+    id: 'divine-favor', name: 'Divine Favor', level: 1, lists: paladin, note: '1d4 radiant more from every weapon hit, as a Bonus Action',
+    cast: { time: 'bonus', range: 0, kind: 'favor', note: '+1d4 radiant to weapon hits this fight' },
+  },
+  {
+    id: 'heroism', name: 'Heroism', level: 1, lists: paladin, note: 'Temporary HP equal to your Charisma modifier every turn, touch, Concentration',
+    cast: { time: 'action', range: 5, kind: 'concentration', note: 'Temporary HP every turn, Concentration' },
+  },
+  {
+    id: 'protection', name: 'Protection from Evil and Good', level: 1, lists: ['Cleric', 'Paladin', 'Wizard'], note: 'undead have Disadvantage on attacks, touch, Concentration',
+    cast: { time: 'action', range: 5, kind: 'concentration', note: 'undead attack at Disadvantage, Concentration' },
   },
   {
     id: 'magic-missile', name: 'Magic Missile', level: 1, lists: wizard, note: '3 × 1d4+1 force, never misses, 120 ft',

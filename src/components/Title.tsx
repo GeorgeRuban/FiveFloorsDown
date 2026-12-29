@@ -13,6 +13,8 @@ const ADVICE: Record<string, string> = {
   Rogue: 'Strikes hard from surprise, or beside a companion.',
   Cleric: 'Heals and protects the others, and turns the undead from level 2.',
   Wizard: 'Fragile, but hits whole groups at once. Best kept behind someone.',
+  Barbarian: 'Shrugs off blows in a Rage, and hits hard. Good up front, or alone.',
+  Paladin: 'Well armored, heals by touch, and smites whoever they hit.',
 }
 
 /** Choosing who goes down next: one hero, or up to four together. */

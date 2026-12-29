@@ -65,6 +65,10 @@ export interface Spell {
     | 'preserve'
     /** Makes the dying Stable. */
     | 'spare'
+    /** More damage from a melee hit just made. */
+    | 'smite'
+    /** More damage from every weapon hit in this fight. */
+    | 'favor'
   /** What it covers, if more than one creature. Sizes in squares. */
   area?: { shape: 'cone' | 'cube' | 'burst'; size: number }
   /** Dice (or darts) added when cast with a level 2 slot, for level 1 spells. */
@@ -78,7 +82,7 @@ export interface Spell {
   save?: Ability
   /** Half damage on a successful save. */
   half?: boolean
-  rider?: 'edge' | 'slow' | 'noReactions' | 'push' | 'poison' | 'noHealing'
+  rider?: 'edge' | 'slow' | 'noReactions' | 'push' | 'poison' | 'noHealing' | 'burn'
   note?: string
   /** Sets the save DC, if not the character's spellcasting ability. */
   ability?: Ability
@@ -139,6 +143,12 @@ export interface Character {
   /** Cantrips do half damage even when they miss. */
   potentCantrip?: boolean
   arcaneRecovery?: boolean
+  /** Advantage on Dexterity saving throws. */
+  dangerSense?: boolean
+  /** Can attack recklessly. */
+  reckless?: boolean
+  /** More damage when both reckless and in a Rage. */
+  frenzy?: boolean
   /** Bonus to Stealth, and whether armor makes it hard. */
   stealth: number
   noisy?: boolean

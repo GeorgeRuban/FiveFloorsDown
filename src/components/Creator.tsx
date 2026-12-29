@@ -63,7 +63,7 @@ function SpellPicker({ list, cantrips, prepared, chosen, others = [], duel, onCh
             <label key={s.id}>
               <input type="checkbox" checked={on} disabled={!on && count >= most}
                 onChange={() => onChange(on ? chosen.filter((id) => id !== s.id) : [...chosen, s.id])} />
-              <span>{s.name} <small>{s.note}{duel && s.cast?.kind === 'spare' && ': no use in a duel'}</small></span>
+              <span>{s.name} <small>{s.note}{duel && ['spare-the-dying', 'protection'].includes(s.id) && ': no use in a duel'}</small></span>
             </label>
           )
         })}
@@ -113,7 +113,7 @@ export default function Creator({ start, duel, onSave, onClose }: {
     const weapons = { ...b.weapons, [id]: count }
     if (count === 0) delete weapons[id]
     const masteries = count === 0 ? b.masteries.filter((m) => m !== id)
-      : b.weapons[id] || b.masteries.length >= cls.masteries ? b.masteries : [...b.masteries, id]
+      : b.weapons[id] || b.masteries.length >= cls.masteries || (cls.masters && !cls.masters(WEAPONS.find((w) => w.id === id)!)) ? b.masteries : [...b.masteries, id]
     set({ weapons, masteries })
   }
 
@@ -226,8 +226,8 @@ export default function Creator({ start, duel, onSave, onClose }: {
           <fieldset>
             <legend>Equipment <small>{gold(Math.max(0, Math.round((goldFor(b) - goldSpent(b)) * 100) / 100))} of {goldFor(b)} left{!duel && ' to take with you'}</small></legend>
             <div className="fields">
-              {b.className === 'Fighter' && (
-                <label>Fighting Style
+              {cls.styleAt && (
+                <label>Fighting Style{cls.styleAt > 1 && `, from level ${cls.styleAt}`}
                   <select value={b.style ?? ''} onChange={(e) => set({ style: e.target.value as StyleId })}>
                     {Object.entries(STYLES).map(([id, s]) => <option key={id} value={id}>{s.name}</option>)}
                   </select>
@@ -273,7 +273,7 @@ export default function Creator({ start, duel, onSave, onClose }: {
                         {cls.masteries > 0 && (
                           <td>
                             <label className="tick">
-                              <input type="checkbox" checked={mastered} disabled={!count || (!mastered && b.masteries.length >= cls.masteries)}
+                              <input type="checkbox" checked={mastered} disabled={!count || (!mastered && (b.masteries.length >= cls.masteries || (cls.masters && !cls.masters(w))))}
                                 aria-label={`Master ${w.name}: ${w.mastery}`}
                                 onChange={() => set({ masteries: mastered ? b.masteries.filter((m) => m !== w.id) : [...b.masteries, w.id] })} />
                               {w.mastery}{duel && w.mastery === 'Cleave' && <small> (no use in a duel)</small>}

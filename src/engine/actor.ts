@@ -1,20 +1,21 @@
 /** Anyone in a fight: a hero or a monster, with what's happened to them. */
 import { type Ability, type Character, type Giant, PROFICIENCY, type Spell, type Weapon, modifier } from './characters'
 import { type Build, makeCharacter } from './build'
-import type { Point } from './floor'
+import type { Point } from './grid'
 import type { MonsterKind } from './monsters'
 
 /** Advantage on the next attack against someone: for whoever made it, or for anyone. */
 export interface Opening {
   by: number
   anyone: boolean
-  /** Ends of that hero's turns until it's gone. */
+  /** Ends of their turns until it's gone. */
   turns: number
 }
 
 export class Actor implements Point {
   id: number
   character: Character
+  /** One of the party, or in a duel, on the first side. */
   hero: boolean
   name: string
   x: number
@@ -61,6 +62,10 @@ export class Actor implements Point {
   cleaveUsed = false
   /** The Resistance cantrip has helped this turn. */
   resisted = false
+  /** Frenzy has done its extra damage this turn. */
+  frenzied = false
+  /** Whom it has just hit in melee, and where from, which allows a smite. */
+  struck: { id: number; crit: boolean; x: number; y: number } | null = null
   /** The Light weapon attacked with this turn, which allows an off-hand attack. */
   lightAttack: { id: string; thrown: boolean } | null = null
 
@@ -71,9 +76,21 @@ export class Actor implements Point {
   /** What has slowed it, and whose doing it was; each takes 10 feet off its Speed. */
   slows = new Map<string, number>()
   prone = false
-  /** Ends of a hero's turns until that hero's poison wears off, and who else keeps it Poisoned. */
+  /** Ends of its turns until its Rage runs out, if it's in one. */
+  raging = 0
+  /** Attacking recklessly, and open to attack, until its next turn. */
+  reckless = false
+  /** Has cast Divine Favor. */
+  favored = false
+  /** The weapon made a Sacred Weapon: empty until the first attack with one. */
+  sacred: string | null = null
+  /** On fire from a Searing Smite: whose, and the save to put it out. */
+  burning: { by: number; dc: number; dice: number } | null = null
+  /** Ends of someone's turns until their poison wears off, and who else keeps it Poisoned. */
   sickBy = new Map<number, number>()
   poisonedBy = new Set<number>()
+  /** Ends of someone's turns until their Chill Touch lets this one heal again. */
+  witheredBy = new Map<number, number>()
   noReactions = false
   /** Rounds left of fleeing from Turn Undead. */
   turned = 0
@@ -84,7 +101,7 @@ export class Actor implements Point {
   hidden = false
   /** The spell being concentrated on, by id. */
   concentration: string | null = null
-  /** Bless, Shield of Faith and Resistance on it, and who is concentrating on each. */
+  /** Bless, Shield of Faith and other spells on it, and who is concentrating on each. */
   wards = new Map<string, number>()
   /** Whether to cast Shield whenever it would stop a hit. */
   autoShield = true
@@ -151,6 +168,17 @@ export class Actor implements Point {
     return this.sickBy.size > 0 || this.poisonedBy.size > 0
   }
 
+  get canHeal(): boolean {
+    return this.witheredBy.size === 0
+  }
+
+  /** Get Hit Points back. Returns how many. */
+  regain(amount: number): number {
+    const healed = Math.max(0, Math.min(amount, this.maxHp - this.hp))
+    this.hp += healed
+    return healed
+  }
+
   /** Get up, if there's movement for it: half of Speed. */
   standUp(): number | null {
     const cost = Math.floor(this.speed / 2)
@@ -194,7 +222,14 @@ export class Actor implements Point {
 
   get canShield(): boolean {
     const paid = this.freeSpells.has('shield') || (this.slotFor(1) > 0 && !this.slotSpentThisTurn)
-    return this.hp > 0 && !!this.character.shield && this.autoShield && !this.shieldUp && !this.reactionUsed && paid
+    return this.hp > 0 && !this.raging && !!this.character.shield && this.autoShield && !this.shieldUp && !this.reactionUsed && paid
+  }
+
+  /** What wears off when the fighting stops. */
+  calm(): void {
+    this.raging = 0
+    this.favored = false
+    this.sacred = this.burning = null
   }
 
   /** Whether it can make an Opportunity Attack. */
@@ -214,7 +249,8 @@ export class Actor implements Point {
 
   /** Ready for a new turn. */
   refresh(): void {
-    this.actionUsed = this.bonusUsed = this.reactionUsed = this.disengaged = this.dodging = this.surged = this.aiming = false
+    this.actionUsed = this.bonusUsed = this.reactionUsed = this.disengaged = this.dodging = this.surged = this.aiming = this.reckless = this.frenzied = false
+    this.struck = null
     this.noReactions = this.shieldUp = this.jaunting = this.slotSpentThisTurn = false
     this.moved = this.dashes = 0
     this.lightAttack = null
@@ -248,11 +284,10 @@ export class Hero extends Actor {
     this.ownsShield = own.shield
   }
 
-  /** Get Hit Points back, and with them consciousness. Returns how many. */
-  regain(amount: number): number {
-    const healed = Math.max(0, Math.min(amount, this.maxHp - this.hp))
+  /** Get Hit Points back, and with them consciousness. */
+  override regain(amount: number): number {
+    const healed = super.regain(amount)
     if (healed > 0) this.clearSaves()
-    this.hp += healed
     return healed
   }
 

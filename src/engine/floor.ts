@@ -1,101 +1,11 @@
-/** The dungeon: its floors, what can be seen on them, and what lives there. */
+/** The dungeon: its floors, and what lives there. */
 import Digger from 'rot-js/lib/map/digger.js'
 import RNG from 'rot-js/lib/rng.js'
+import { type Floor, HEIGHT, type Point, type Tile, WIDTH, at, stepsFrom, walkable } from './grid'
 import { MONSTERS } from './monsters'
 import { random } from './rng'
 
 export const FLOORS = 5
-export const WIDTH = 46
-export const HEIGHT = 30
-/** How far anyone sees, in squares: 60 feet. */
-export const SIGHT = 12
-
-export interface Point {
-  x: number
-  y: number
-}
-
-export type Tile = 'wall' | 'floor' | 'door' | 'open' | 'down' | 'up'
-
-export type Item = Point & (
-  | { kind: 'gold'; amount: number }
-  | { kind: 'potion' | 'greater' }
-  /** Something better than the party has, worked out when it's found. */
-  | { kind: 'armor' | 'weapon' }
-)
-
-export interface Floor {
-  depth: number
-  tiles: Tile[]
-  /** Squares the party has seen. */
-  seen: boolean[]
-  items: Item[]
-  start: Point
-}
-
-export const at = (x: number, y: number): number => y * WIDTH + x
-export const inside = (x: number, y: number): boolean => x >= 0 && y >= 0 && x < WIDTH && y < HEIGHT
-export const pointOf = (i: number): Point => ({ x: i % WIDTH, y: Math.floor(i / WIDTH) })
-/** Distance in squares; a diagonal counts as one. */
-export const apart = (a: Point, b: Point): number => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y))
-export const NEIGHBORS: readonly (readonly [number, number])[] = [
-  [0, -1], [1, 0], [0, 1], [-1, 0], [1, -1], [1, 1], [-1, 1], [-1, -1],
-]
-
-export const walkable = (f: Floor, x: number, y: number): boolean => inside(x, y) && f.tiles[at(x, y)] !== 'wall'
-const opaque = (f: Floor, x: number, y: number): boolean => {
-  const tile = f.tiles[at(x, y)]
-  return tile === 'wall' || tile === 'door'
-}
-
-/** Whether one step is possible: diagonals can't cut the corner of a wall. */
-export function canStep(f: Floor, from: Point, dx: number, dy: number): boolean {
-  if (!walkable(f, from.x + dx, from.y + dy)) return false
-  return !dx || !dy || (walkable(f, from.x + dx, from.y) && walkable(f, from.x, from.y + dy))
-}
-
-/** The squares between two points, in a straight line. */
-export function between(a: Point, b: Point): Point[] {
-  const n = apart(a, b)
-  const out: Point[] = []
-  for (let i = 1; i < n; i++) {
-    out.push({ x: Math.round(a.x + ((b.x - a.x) * i) / n), y: Math.round(a.y + ((b.y - a.y) * i) / n) })
-  }
-  return out
-}
-
-// The same squares as between(), without listing them: this is called a lot.
-function openLine(f: Floor, a: Point, b: Point): boolean {
-  const n = apart(a, b)
-  for (let i = 1; i < n; i++) {
-    if (opaque(f, Math.round(a.x + ((b.x - a.x) * i) / n), Math.round(a.y + ((b.y - a.y) * i) / n))) return false
-  }
-  return true
-}
-
-/** Whether there's a clear line between two points. Works the same both ways. */
-export function clearLine(f: Floor, a: Point, b: Point): boolean {
-  return openLine(f, a, b) || openLine(f, b, a)
-}
-
-export const canSee = (f: Floor, a: Point, b: Point): boolean => apart(a, b) <= SIGHT && clearLine(f, a, b)
-
-/** Everything visible from a point, by index. Walls beside visible floor are visible. */
-export function visibleFrom(f: Floor, p: Point): Set<number> {
-  const out = new Set<number>()
-  const floors: Point[] = []
-  for (let y = p.y - SIGHT; y <= p.y + SIGHT; y++) {
-    for (let x = p.x - SIGHT; x <= p.x + SIGHT; x++) {
-      if (!walkable(f, x, y) || !clearLine(f, p, { x, y })) continue
-      out.add(at(x, y))
-      if (f.tiles[at(x, y)] !== 'door') floors.push({ x, y })
-    }
-  }
-  for (const { x, y } of floors) {
-    for (const [dx, dy] of NEIGHBORS) if (inside(x + dx, y + dy)) out.add(at(x + dx, y + dy))
-  }
-  return out
-}
 
 // ---- making a floor ----
 
@@ -150,21 +60,6 @@ function encounter(depth: number, kinds: string[], size: number): string[] {
     out.push(...more)
     left -= worth(more)
   }
-}
-
-/** Steps from a point to everywhere that can be reached, by index. */
-export function stepsFrom(f: Floor, from: Point): Map<number, number> {
-  const steps = new Map([[at(from.x, from.y), 0]])
-  const queue = [from]
-  for (const p of queue) {
-    for (const [dx, dy] of NEIGHBORS) {
-      const i = at(p.x + dx, p.y + dy)
-      if (steps.has(i) || !canStep(f, p, dx, dy)) continue
-      steps.set(i, steps.get(at(p.x, p.y))! + 1)
-      queue.push({ x: p.x + dx, y: p.y + dy })
-    }
-  }
-  return steps
 }
 
 interface Room {
