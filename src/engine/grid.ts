@@ -1,7 +1,8 @@
 /** The squares everyone stands on, and what can be seen and reached from them. */
 
-export const WIDTH = 46
-export const HEIGHT = 30
+/** Every floor is drawn on a sheet this big, most of them on only the top left of it. */
+export const WIDTH = 80
+export const HEIGHT = 56
 /** How far anyone sees, in squares: 60 feet. */
 export const SIGHT = 12
 
@@ -11,13 +12,51 @@ export interface Point {
 }
 
 export type Tile = 'wall' | 'floor' | 'door' | 'open' | 'down' | 'up'
+  /** Looks like wall until it's found. */
+  | 'secret'
+  | 'locked'
 
-export type Item = Point & (
+/** What keeps a door or a chest shut. */
+export interface Lock {
+  /** Difficulty Classes to pick it and to force it. */
+  pick: number
+  force: number
+  /** Which key opens it. */
+  key?: string
+  /** The group of monsters that comes if it's forced. */
+  wakes?: number
+  /** The party has been up to it. */
+  tried?: boolean
+}
+
+export type Loot =
   | { kind: 'gold'; amount: number }
   | { kind: 'potion' | 'greater' }
   /** Something better than the party has, worked out when it's found. */
   | { kind: 'armor' | 'weapon' }
-)
+  | { kind: 'key'; opens: string; name: string }
+
+export type Item = Point & (Loot | { kind: 'chest'; name: string; holds: Loot[]; lock?: Lock; trapped?: boolean }) & {
+  /** Not to be seen until someone searches. */
+  hidden?: boolean
+}
+
+/** Trapdoors 10 feet square, by their top left corners, and where on the floor below they lead. */
+export interface Pit extends Point {
+  to: Point
+  found: boolean
+  /** Gaping, until the fight is over and someone can wedge it shut. */
+  open?: boolean
+}
+
+export interface Room {
+  name: string
+  text: string
+  /** More to say while the group of monsters with this room's number has anyone left. */
+  who?: string
+  squares: number[]
+  entered: boolean
+}
 
 export interface Floor {
   depth: number
@@ -26,6 +65,15 @@ export interface Floor {
   seen: boolean[]
   items: Item[]
   start: Point
+  /** How much of the sheet it takes up, if not all. */
+  size?: { w: number; h: number }
+  /** Locks on doors, by index. */
+  doors?: Record<number, Lock & { name: string }>
+  pits?: Pit[]
+  /** Rooms with something to say about them. */
+  rooms?: Room[]
+  /** Marks for stairs, by index: those with the same mark on two floors are the same stairs. */
+  links?: Record<number, string>
 }
 
 export const at = (x: number, y: number): number => y * WIDTH + x
@@ -37,15 +85,22 @@ export const NEIGHBORS: readonly (readonly [number, number])[] = [
   [0, -1], [1, 0], [0, 1], [-1, 0], [1, -1], [1, 1], [-1, 1], [-1, -1],
 ]
 
-export const walkable = (f: Floor, x: number, y: number): boolean => inside(x, y) && f.tiles[at(x, y)] !== 'wall'
+/** Whether a tile is, or looks, as solid as rock. */
+export const solid = (tile: Tile): boolean => tile === 'wall' || tile === 'secret'
+export const walkable = (f: Floor, x: number, y: number): boolean => inside(x, y) && !solid(f.tiles[at(x, y)]) && f.tiles[at(x, y)] !== 'locked'
 const opaque = (f: Floor, x: number, y: number): boolean => {
   const tile = f.tiles[at(x, y)]
-  return tile === 'wall' || tile === 'door'
+  return solid(tile) || tile === 'door' || tile === 'locked'
 }
 
-/** Whether one step is possible: diagonals can't cut the corner of a wall. */
-export function canStep(f: Floor, from: Point, dx: number, dy: number): boolean {
+export const onPit = (pit: Pit, { x, y }: Point): boolean => x >= pit.x && x < pit.x + 2 && y >= pit.y && y < pit.y + 2
+/** Whether there's an open hole in the floor here. */
+export const isHole = (f: Floor, p: Point): boolean => !!f.pits?.some((pit) => pit.open && onPit(pit, p))
+
+/** Whether one step is possible: diagonals can't cut the corner of a wall, and only some can go `over` holes. */
+export function canStep(f: Floor, from: Point, dx: number, dy: number, over = false): boolean {
   if (!walkable(f, from.x + dx, from.y + dy)) return false
+  if (!over && f.pits?.length && isHole(f, { x: from.x + dx, y: from.y + dy })) return false
   return !dx || !dy || (walkable(f, from.x + dx, from.y) && walkable(f, from.x, from.y + dy))
 }
 

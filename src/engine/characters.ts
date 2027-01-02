@@ -36,6 +36,10 @@ export interface Weapon {
   extra?: { dice: Dice; type: string; onEdge?: boolean }
   /** What else a hit does. */
   rider?: 'prone' | 'poison'
+    /** Holds on, and drains the target at the start of each of its turns. */
+    | 'attach'
+    /** Eats away the target’s armor. */
+    | 'corrode'
   /** Lower damage dice count as this (Great Weapon Fighting). */
   minDie?: number
   /** Too heavy for the wielder: Disadvantage. */
@@ -161,6 +165,10 @@ export interface Character {
   /** Can move through the space of a larger enemy. */
   nimble?: boolean
   // Monsters
+  /** Passes over holes in the floor. */
+  flies?: boolean
+  /** Knows where the pits are, and jumps them. */
+  leaps?: boolean
   undead?: boolean
   /** Advantage when an ally is next to the target. */
   packTactics?: boolean
@@ -170,6 +178,16 @@ export interface Character {
   undeadFortitude?: boolean
   /** Disengages as a Bonus Action. */
   nimbleEscape?: boolean
+  /** Can charge at an enemy as a Bonus Action. */
+  aggressive?: boolean
+  /** Can move and attack again, as a Bonus Action, after hurting someone already down to half their Hit Points. */
+  rampage?: boolean
+  /** Can't be knocked Prone. */
+  steady?: boolean
+  /** Eats away the weapons that hurt it. */
+  corrosive?: boolean
+  /** What comes back at the start of a turn, by pool or weapon id, on this or higher on a d6. */
+  recharge?: Record<string, number>
   /** Attacks per Attack action. */
   attacks?: number
 

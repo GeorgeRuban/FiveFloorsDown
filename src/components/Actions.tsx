@@ -1,10 +1,12 @@
+import type { Hero } from '../engine/actor'
 import { type Session, numberOf } from '../app/session'
 import { type Option, POTIONS, type PotionId, isBonus, isForFriend, isHarm, nameList, optionName } from '../engine/fight'
-import { SHORT_RESTS, groupName, isLast } from '../engine/game'
+import { SHORT_RESTS, groupName } from '../engine/game'
 import { signed } from '../engine/dice'
 
 const NOTES: Partial<Record<Option['kind'], string>> = {
   dash: 'Move again this turn',
+  detach: 'Before it drains any more',
   cunningDash: 'Move again this turn',
   disengage: 'Leave reach safely',
   cunningDisengage: 'Leave reach safely',
@@ -79,7 +81,9 @@ function Helping({ session }: { session: Session }) {
 }
 
 export default function Actions({ session }: { session: Session }) {
-  return session.game!.mode === 'combat' ? <Fighting session={session} /> : <Exploring session={session} />
+  const { mode, inTown } = session.game!
+  if (mode === 'combat') return <Fighting session={session} />
+  return inTown ? <InTown session={session} /> : <Exploring session={session} />
 }
 
 function Fighting({ session }: { session: Session }) {
@@ -125,15 +129,74 @@ function Fighting({ session }: { session: Session }) {
   )
 }
 
+function Potions({ session }: { session: Session }) {
+  const game = session.game!
+  const { town } = game.adventure
+  return (
+    <section aria-label="Potions">
+      <h2>{town ? `Potions for sale in ${town}` : 'A peddler on the stairs sells potions'}</h2>
+      <div className="options">
+        {(Object.keys(POTIONS) as PotionId[]).map((id) => (
+          <button key={id} className="option" disabled={game.gold < POTIONS[id].cost} onClick={() => session.buy(id)}>
+            <strong>{POTIONS[id].name}</strong><small>{POTIONS[id].cost} GP</small>
+          </button>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+/** Back in town: potions, and the way back. */
+function InTown({ session }: { session: Session }) {
+  const { town, name } = session.game!.adventure
+  return (
+    <div className="actions">
+      <section aria-label={town}>
+        <h2>In {town}</h2>
+        <div className="options">
+          <button className="option" onClick={() => session.comeBack()}><strong>Set out</strong><small>{name} is about a mile away</small></button>
+        </div>
+      </section>
+      <Potions session={session} />
+    </div>
+  )
+}
+
+/** A locked door or chest, and the ways to open it. */
+function Locked({ session }: { session: Session }) {
+  const game = session.game!
+  const { lock, picker, forcer } = game
+  if (!lock || !forcer) return null
+  const odds = (bonus: number, dc: number, helped: boolean) => {
+    const miss = Math.max(0, Math.min(1, (dc - bonus - 1) / 20))
+    return pct(1 - (helped ? miss * miss : miss))
+  }
+  const who = (h: Hero) => (game.living.length > 1 ? `${h.name}, ` : '')
+  return (
+    <section aria-label="A lock">
+      <h2>The {lock.name} {lock.name.endsWith('s') ? 'are' : 'is'} locked</h2>
+      <div className="options">
+        {picker && <button className="option" onClick={() => session.pickLock()}><strong>Pick the lock</strong><small>{who(picker.hero)}{odds(picker.bonus, lock.on.pick, false)}</small></button>}
+        <button className="option" onClick={() => session.forceLock()}>
+          <strong>Force it</strong><small>{who(forcer.hero)}{odds(forcer.bonus, lock.on.force, game.standing.length > 1)}{lock.on.wakes !== undefined && ' · loud'}</small>
+        </button>
+        <span className="muted">Each try takes 10 minutes, and something may come by.</span>
+      </div>
+    </section>
+  )
+}
+
 function Exploring({ session }: { session: Session }) {
   const game = session.game!
-  const { stairs } = game
+  const { stairs, wayOut, frontier, blockage } = game
+  const { town } = game.adventure
   const unaware = game.inSight.filter((m) => !m.awake)
   const target = session.target
   const care = session.options
   const dice = game.living.reduce((sum, h) => sum + h.hitDice, 0)
   return (
     <div className="actions">
+      {game.room && <section className="room" aria-label="This room"><h2>{game.room.name}</h2><p>{game.roomText}</p></section>}
       {game.learnable.length > 0 && (
         <section aria-label="New spell">
           <h2>Choose a new spell{game.living.length > 1 && ` for ${game.learner!.name}`}</h2>
@@ -146,6 +209,7 @@ function Exploring({ session }: { session: Session }) {
           </div>
         </section>
       )}
+      <Locked session={session} />
       <Helping session={session} />
       {unaware.length > 0 && target && (
         <section aria-label="Unaware monsters">
@@ -164,17 +228,28 @@ function Exploring({ session }: { session: Session }) {
           ? <button className="option" onClick={() => session.stop()}><strong>Stop</strong><small>Click the map or press a key</small></button>
           : (
             <button className="option" disabled={!session.canExplore} onClick={() => session.explore()}>
-              <strong><kbd>X</kbd>Explore</strong><small>{game.frontier ? 'Until something turns up' : 'Nothing left to find'}</small>
+              <strong><kbd>X</kbd>Explore</strong><small>{frontier ? 'Until something turns up' : blockage ? `${capital(groupName([blockage.by]))} blocks the way` : game.floor.rooms ? 'Nothing more in plain sight' : 'Nothing left to find'}</small>
             </button>
           )}
         <button className="option" disabled={!game.canRest} onClick={() => session.rest()}>
           <strong><kbd>R</kbd>Short Rest</strong>
           <small>{SHORT_RESTS - game.rests} left here · {dice} Hit {dice === 1 ? 'Die' : 'Dice'}</small>
         </button>
+        {game.floor.rooms && (
+          <button className="option" disabled={!game.canSearch} onClick={() => session.search()}>
+            <strong><kbd>S</kbd>Search</strong><small>Within 30 ft, for secret doors, traps and hidden things</small>
+          </button>
+        )}
+        {game.canClimbDown && <button className="option" onClick={() => session.climbDown()}><strong>Climb down the pit</strong><small>To floor {game.depth + 1}, without a rest</small></button>}
+        {game.canGoUp && <button className="option" onClick={() => session.goUp()}><strong><kbd>&lt;</kbd>Go up</strong><small>Back to floor {game.depth - 1}</small></button>}
         {game.atStairs
-          ? <button className="option" onClick={() => session.descend()}><strong><kbd>&gt;</kbd>Go down</strong><small>To floor {game.depth + 1}, with a Long Rest on the way</small></button>
+          ? <button className="option" onClick={() => session.descend()}><strong><kbd>&gt;</kbd>Go down</strong><small>To floor {game.depth + 1}{!game.levels[game.depth + 1] && ', with a Long Rest on the way'}</small></button>
           : stairs && <button className="option" onClick={() => session.goTo(stairs)}><strong><kbd>&gt;</kbd>To the stairs</strong><small>Walk to the way down</small></button>}
-        {isLast(game.depth) && <span className="muted">{game.living.length > 1 ? 'Ogres rule this floor. Kill every one to win.' : 'An ogre rules this floor. Kill it to win.'}</span>}
+        {game.canGoOut
+          ? <button className="option" onClick={() => session.goOut()}><strong>Go to {town}</strong><small>Long Rest and potions · something may wander here meanwhile</small></button>
+          : wayOut && !session.walking && !(wayOut.x === game.hero.x && wayOut.y === game.hero.y)
+            && <button className="option" onClick={() => session.goTo(wayOut)}><strong>To the way out</strong><small>And so to {town}</small></button>}
+        {game.onLastFloor && <span className="muted">{game.adventure.goal(game.living.length === 1)}</span>}
         {care.map((o, i) => <OptionButton key={i} session={session} option={o} index={i} />)}
         {game.hero.ownsShield && (
           <button className="option" onClick={() => session.toggleShield()}>
@@ -183,18 +258,7 @@ function Exploring({ session }: { session: Session }) {
           </button>
         )}
       </div>
-      {game.atShop && (
-        <section aria-label="Peddler">
-          <h2>A peddler on the stairs sells potions</h2>
-          <div className="options">
-            {(Object.keys(POTIONS) as PotionId[]).map((id) => (
-              <button key={id} className="option" disabled={game.gold < POTIONS[id].cost} onClick={() => session.buy(id)}>
-                <strong>{POTIONS[id].name}</strong><small>{POTIONS[id].cost} GP</small>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
+      {game.atShop && <Potions session={session} />}
     </div>
   )
 }

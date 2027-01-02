@@ -7,3 +7,6 @@ dist/
 
 # Local reference copy of the SRD
 /Rules/
+
+# Downloaded adventures. Their artwork may not be passed on, so they stay out of the repository.
+/adventures/

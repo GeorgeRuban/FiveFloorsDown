@@ -150,20 +150,20 @@ export const SPECIES: Record<string, SpeciesInfo> = {
     name: 'Elf', speed: 30, note: 'depends on lineage', choice: 'Lineage',
     lineages: {
       drow: { name: 'Drow', note: 'nothing that matters here' },
-      high: { name: 'High elf', note: 'a Wizard cantrip' },
-      wood: { name: 'Wood elf', note: 'Speed 35 ft' },
+      high: { name: 'High Elf', note: 'a Wizard cantrip' },
+      wood: { name: 'Wood Elf', note: 'Speed 35 ft' },
     },
   },
   gnome: { name: 'Gnome', speed: 30, small: true, note: 'nothing that matters here' },
   goliath: {
     name: 'Goliath', speed: 35, note: 'Speed 35 ft and a giant’s boon', choice: 'Ancestry', also: ', twice between Long Rests; Speed 35 ft',
     lineages: {
-      cloud: { name: 'Cloud giant', note: 'teleport 30 ft as a Bonus Action' },
-      fire: { name: 'Fire giant', note: 'a hit deals another 1d10 fire damage' },
-      frost: { name: 'Frost giant', note: 'a hit deals another 1d6 cold damage and slows' },
-      hill: { name: 'Hill giant', note: 'a hit knocks the enemy Prone' },
-      stone: { name: 'Stone giant', note: 'a Reaction reduces damage by 1d12 + Constitution modifier' },
-      storm: { name: 'Storm giant', note: 'a Reaction deals 1d8 thunder damage back' },
+      cloud: { name: 'Cloud Giant', note: 'teleport 30 ft as a Bonus Action' },
+      fire: { name: 'Fire Giant', note: 'a hit deals another 1d10 fire damage' },
+      frost: { name: 'Frost Giant', note: 'a hit deals another 1d6 cold damage and slows' },
+      hill: { name: 'Hill Giant', note: 'a hit knocks the enemy Prone' },
+      stone: { name: 'Stone Giant', note: 'a Reaction reduces damage by 1d12 + Constitution modifier' },
+      storm: { name: 'Storm Giant', note: 'a Reaction deals 1d8 thunder damage back' },
     },
   },
   halfling: { name: 'Halfling', speed: 30, small: true, note: 'reroll 1s, and move through larger creatures' },
@@ -277,12 +277,12 @@ export function problems(b: Build): string[] {
   const initiate = magicInitiate(background.feat)
   check(b.featSpells, initiate, initiate ? 2 : 0, initiate ? 1 : 0, background.name)
   if (b.species === 'human') {
-    if (!b.humanFeat) out.push('Choose a human’s extra feat.')
+    if (!b.humanFeat) out.push('Choose a Human’s extra feat.')
     else if (b.humanFeat === background.feat) out.push(`${background.name} already gives ${FEATS[b.humanFeat].name}.`)
     const list = magicInitiate(b.humanFeat)
-    check(b.humanSpells, list, list ? 2 : 0, list ? 1 : 0, 'The human’s feat')
+    check(b.humanSpells, list, list ? 2 : 0, list ? 1 : 0, 'The Human’s feat')
   }
-  if (b.species === 'elf' && b.lineage === 'high' && b.elfCantrip) check([b.elfCantrip], 'Wizard', 1, 0, 'High elf')
+  if (b.species === 'elf' && b.lineage === 'high' && b.elfCantrip) check([b.elfCantrip], 'Wizard', 1, 0, 'High Elf')
   return out
 }
 

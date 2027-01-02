@@ -1,11 +1,13 @@
 /** The dungeon: its floors, and what lives there. */
 import Digger from 'rot-js/lib/map/digger.js'
 import RNG from 'rot-js/lib/rng.js'
-import { type Floor, HEIGHT, type Point, type Tile, WIDTH, at, stepsFrom, walkable } from './grid'
+import { type Floor, HEIGHT, type Loot, type Point, type Tile, WIDTH, at, stepsFrom, walkable } from './grid'
 import { MONSTERS } from './monsters'
 import { random } from './rng'
 
 export const FLOORS = 5
+/** How big these floors are, in squares. */
+export const SIZE = { w: 46, h: 30 }
 
 // ---- making a floor ----
 
@@ -30,6 +32,19 @@ const BOSSES = [
 export interface NewMonster extends Point {
   kind: string
   group: number
+  /** Whether killing it, and any others like this, wins. */
+  last?: boolean
+  /** Whether it never leaves its room. */
+  stays?: boolean
+  /** Whether it lies in wait. */
+  lurks?: boolean
+  /** What it carries, besides any coins. */
+  holds?: Loot
+}
+
+export interface NewFloor {
+  floor: Floor
+  monsters: NewMonster[]
 }
 
 const pick = <T>(from: readonly T[]): T => from[Math.floor(random() * from.length)]
@@ -68,17 +83,17 @@ interface Room {
 }
 
 /** A new floor, for a party of some size. */
-export function makeFloor(depth: number, size = 1): { floor: Floor; monsters: NewMonster[] } {
+export function makeFloor(depth: number, size = 1): NewFloor {
   for (;;) {
     RNG.setSeed(1 + Math.floor(random() * 2 ** 31))
     // A crowd needs room to fight.
     const shape = size > 2 ? { roomWidth: [6, 11] as [number, number], roomHeight: [5, 8] as [number, number] } : { roomWidth: [4, 9] as [number, number], roomHeight: [3, 7] as [number, number] }
-    const digger = new Digger(WIDTH, HEIGHT, { dugPercentage: size > 2 ? 0.42 : 0.36, corridorLength: [2, 7], ...shape })
+    const digger = new Digger(SIZE.w, SIZE.h, { dugPercentage: size > 2 ? 0.42 : 0.36, corridorLength: [2, 7], ...shape })
     const tiles: Tile[] = new Array<Tile>(WIDTH * HEIGHT).fill('wall')
     digger.create((x, y, wall) => {
       if (!wall) tiles[at(x, y)] = 'floor'
     })
-    const floor: Floor = { depth, tiles, seen: new Array<boolean>(WIDTH * HEIGHT).fill(false), items: [], start: { x: 0, y: 0 } }
+    const floor: Floor = { depth, tiles, seen: new Array<boolean>(WIDTH * HEIGHT).fill(false), items: [], start: { x: 0, y: 0 }, size: SIZE }
     const rooms: Room[] = digger.getRooms().map((r) => {
       const squares: Point[] = []
       for (let y = r.getTop(); y <= r.getBottom(); y++) for (let x = r.getLeft(); x <= r.getRight(); x++) squares.push({ x, y })
@@ -121,7 +136,7 @@ export function makeFloor(depth: number, size = 1): { floor: Floor; monsters: Ne
       const names = boss && group === 0 ? BOSSES[size - 1] : encounter(depth, kinds.pop()!, size)
       names.forEach((kind, i) => {
         const p = boss && group === 0 && i === 0 ? last.middle : spot(room)
-        monsters.push({ kind, group, x: p.x, y: p.y })
+        monsters.push({ kind, group, last: kind === 'ogre', x: p.x, y: p.y })
       })
     })
 

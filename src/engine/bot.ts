@@ -3,6 +3,7 @@ import type { Hero } from './actor'
 import { companionStep, heals } from './companion'
 import type { Option } from './fight'
 import type { Game } from './game'
+import { NEIGHBORS, type Point, pointOf } from './grid'
 
 const WANTED = ['spiritual-weapon', 'scorching-ray', 'shatter', 'magic-missile', 'burning-hands', 'healing-word', 'guiding-bolt']
 
@@ -33,13 +34,38 @@ function wander(game: Game): void {
   const front = party.reduce((a, b) => (strength(b) > strength(a) ? b : a))
   if (game.leader !== front.id) game.lead(front.id)
   const low = party.reduce((n, h) => n + h.hp, 0) / party.reduce((n, h) => n + h.maxHp, 0)
-  if (low < 0.6 && game.stairs && !game.atStairs) return void game.move(game.stairs)
+  // Hurt or short of spells: go and rest in town, if there is one.
+  const drained = party.some((h) => h.slots[0] * 2 < h.character.slots[0])
+  const worn = (low < 0.8 || drained) && !game.inSight.length
+  if (worn && game.canGoOut) return game.goOut()
+  if (worn && game.wayOut && game.route(game.wayOut)?.length) return void game.move(game.wayOut)
+  // Something locked, right here.
+  if (game.lock && !game.inSight.length) return game.picker ? game.pickLock() : game.forceLock()
+  // Fell down a pit, with more to do above.
+  const above = game.levels[game.depth - 1]
+  if (above && !above.done) {
+    if (game.canGoUp) return game.goUp()
+    if (game.wayOut && game.route(game.wayOut)?.length) return void game.move(game.wayOut)
+  }
+  const down = game.stairs && (game.atStairs || game.route(game.stairs)) ? game.stairs : null
+  if (low < 0.6 && down && !game.atStairs) return void game.move(down)
   const prey = game.inSight[0]
   if (prey && !prey.awake) return game.ambush(prey)
   if (game.atStairs && (low < 0.4 || !game.frontier)) return game.descend()
-  const to = game.frontier ?? game.stairs
+  const to = game.frontier ?? down ?? leftLocked(game)
+  if (!to && game.canSearch) return game.search()
   if (!to) throw new Error('Nowhere left to go')
   game.move(to)
+}
+
+/** Next to a locked door that a fight drew the party away from. */
+function leftLocked(game: Game): Point | null {
+  for (const i of Object.keys(game.floor.doors ?? {}).map(Number)) {
+    if (game.floor.tiles[i] !== 'locked' || !game.floor.seen[i]) continue
+    const p = pointOf(i)
+    for (const [dx, dy] of NEIGHBORS.slice(0, 4)) if (game.route({ x: p.x + dx, y: p.y + dy })?.length) return { x: p.x + dx, y: p.y + dy }
+  }
+  return null
 }
 
 const strength = (h: Hero): number => h.hp + h.ac * 2

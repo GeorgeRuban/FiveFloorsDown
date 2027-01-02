@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { type Session, numberOf } from '../app/session'
 import type { Actor } from '../engine/actor'
 import { type Game, groupName } from '../engine/game'
-import { HEIGHT, type Item, type Point, type Tile, WIDTH, apart, at, inside, visibleFrom } from '../engine/grid'
+import { HEIGHT, type Item, type Point, type Pit, type Tile, WIDTH, apart, at, inside, solid, visibleFrom } from '../engine/grid'
 import { ICON_SIZE, iconOf } from './icons'
 
 const CELL = 28
@@ -95,7 +95,7 @@ export default function DungeonMap({ session }: { session: Session }) {
 
   const squareAt = (e: React.PointerEvent | React.MouseEvent): Point | null => {
     const rect = canvas.current!.getBoundingClientRect()
-    const cam = camera(middle(game, tokens.current, performance.now()), size)
+    const cam = camera(middle(game, tokens.current, performance.now()), size, game.floor.size)
     const p = { x: Math.floor((e.clientX - rect.left + cam.x) / CELL), y: Math.floor((e.clientY - rect.top + cam.y) / CELL) }
     return inside(p.x, p.y) ? p : null
   }
@@ -149,10 +149,16 @@ function hint(session: Session, p: Point | null): string {
   if (friend && game.party.length > 1) return `${friend.name}, ${friend.hp}/${friend.maxHp} HP, AC ${friend.ac}`
   const move = session.yours ? game.moves.get(at(p.x, p.y)) : undefined
   if (move) return `Move ${move.feet} ft${move.risky ? ', provoking an Opportunity Attack' : ''}`
-  const item = game.floor.items.find((i) => i.x === p.x && i.y === p.y)
+  const item = game.floor.items.find((i) => i.x === p.x && i.y === p.y && !i.hidden)
+  if (item?.kind === 'chest') return `${item.name[0].toUpperCase()}${item.name.slice(1)}${item.lock ? ', locked' : ''}`
+  if (item?.kind === 'key') return `A ${item.name}`
   if (item) return { gold: 'Gold', potion: 'Potion of Healing', greater: 'Potion of Greater Healing', armor: 'Armor', weapon: 'A magic item' }[item.kind]
-  const names: Partial<Record<Tile, string>> = { door: 'Closed door', open: 'Open door', down: 'Stairs down', up: 'Stairs up, and a peddler' }
-  return names[game.floor.tiles[at(p.x, p.y)]] ?? `Floor ${game.depth}`
+  const pit = game.floor.pits?.find((x) => x.found && p.x - x.x >= 0 && p.x - x.x < 2 && p.y - x.y >= 0 && p.y - x.y < 2)
+  if (pit) return pit.open ? 'An open pit, 20 ft deep' : 'A pit, its trapdoor wedged shut'
+  const lock = game.floor.tiles[at(p.x, p.y)] === 'locked' && game.floor.doors?.[at(p.x, p.y)]
+  if (lock) return `${lock.name[0].toUpperCase()}${lock.name.slice(1)}, locked`
+  const names: Partial<Record<Tile, string>> = { door: 'Closed door', open: 'Open door', down: 'Stairs down', up: game.adventure.town ? `Way out, to ${game.adventure.town}` : 'Stairs up, and a peddler' }
+  return names[game.floor.tiles[at(p.x, p.y)]] ?? game.floor.rooms?.find((r) => r.entered && r.squares.includes(at(p.x, p.y)))?.name ?? `Floor ${game.depth}`
 }
 
 function place(t: Token, now: number): Point {
@@ -172,10 +178,10 @@ function middle(game: Game, tokens: Map<number, Token>, now: number): Point {
 }
 
 /** The top left corner of the view, in pixels of the whole map: centred on a point, but not past the edges. */
-function camera(p: Point, { w, h }: { w: number; h: number }): Point {
+function camera(p: Point, { w, h }: { w: number; h: number }, sheet = { w: WIDTH, h: HEIGHT }): Point {
   const along = (middle: number, view: number, whole: number) =>
     view >= whole ? (whole - view) / 2 : Math.max(0, Math.min(whole - view, middle - view / 2))
-  return { x: along((p.x + 0.5) * CELL, w, WIDTH * CELL), y: along((p.y + 0.5) * CELL, h, HEIGHT * CELL) }
+  return { x: along((p.x + 0.5) * CELL, w, sheet.w * CELL), y: along((p.y + 0.5) * CELL, h, sheet.h * CELL) }
 }
 
 function draw(
@@ -184,7 +190,7 @@ function draw(
 ): void {
   const game = session.game!
   const { floor, hero } = game
-  const cam = camera(middle(game, tokens, now), size)
+  const cam = camera(middle(game, tokens, now), size, floor.size)
   const visible = new Set(game.eyes.flatMap((h) => [...visibleFrom(floor, h)]))
   ctx.fillStyle = INK
   ctx.fillRect(0, 0, size.w, size.h)
@@ -201,7 +207,7 @@ function draw(
     for (let x = left; x <= right; x++) {
       const i = at(x, y)
       const tile = floor.tiles[i]
-      if (!floor.seen[i] || tile === 'wall') continue
+      if (!floor.seen[i] || solid(tile)) continue
       const px = x * CELL
       const py = y * CELL
       ctx.fillStyle = visible.has(i) ? FLOOR : DIM
@@ -214,13 +220,14 @@ function draw(
         ctx.fillStyle = move.risky ? '#b3282d24' : '#e9b94955'
         ctx.fillRect(px + 1, py + 1, CELL - 1, CELL - 1)
       }
-      if (tile === 'door' || tile === 'open') drawDoor(ctx, floor.tiles, x, y, tile === 'open')
+      if (tile === 'door' || tile === 'open' || tile === 'locked') drawDoor(ctx, floor.tiles, x, y, tile)
       if (tile === 'down' || tile === 'up') drawStairs(ctx, px, py, tile === 'down')
     }
   }
-  for (const item of floor.items) if (floor.seen[at(item.x, item.y)]) drawItem(ctx, item)
+  for (const p of floor.pits ?? []) if (p.found) drawPit(ctx, p)
+  for (const item of floor.items) if (!item.hidden && floor.seen[at(item.x, item.y)]) drawItem(ctx, item)
 
-  if (hover && floor.seen[at(hover.x, hover.y)] && floor.tiles[at(hover.x, hover.y)] !== 'wall') {
+  if (hover && floor.seen[at(hover.x, hover.y)] && !solid(floor.tiles[at(hover.x, hover.y)])) {
     ctx.strokeStyle = DARK
     ctx.lineWidth = 2
     ctx.strokeRect(hover.x * CELL + 2, hover.y * CELL + 2, CELL - 3, CELL - 3)
@@ -317,13 +324,13 @@ function drawGrave(ctx: CanvasRenderingContext2D, p: Point): void {
 }
 
 /** The mapmaker's sign for a door: a box across the gap, or its frame alone when open. */
-function drawDoor(ctx: CanvasRenderingContext2D, tiles: Tile[], x: number, y: number, open: boolean): void {
-  const upright = tiles[at(x, y - 1)] === 'wall' && tiles[at(x, y + 1)] === 'wall'
+function drawDoor(ctx: CanvasRenderingContext2D, tiles: Tile[], x: number, y: number, tile: Tile): void {
+  const upright = solid(tiles[at(x, y - 1)]) && solid(tiles[at(x, y + 1)])
   const [w, h] = upright ? [CELL * 0.34, CELL] : [CELL, CELL * 0.34]
   const px = (x + 0.5) * CELL - w / 2
   const py = (y + 0.5) * CELL - h / 2
   ctx.fillStyle = INK
-  if (open) {
+  if (tile === 'open') {
     if (upright) {
       ctx.fillRect(px, py, w, 4)
       ctx.fillRect(px, py + h - 3, w, 4)
@@ -338,6 +345,30 @@ function drawDoor(ctx: CanvasRenderingContext2D, tiles: Tile[], x: number, y: nu
   ctx.strokeStyle = INK
   ctx.lineWidth = 2.5
   ctx.strokeRect(px + 1, py + 1, w - 1, h - 1)
+  if (tile !== 'locked') return
+  ctx.fillStyle = RED
+  ctx.beginPath()
+  ctx.arc((x + 0.5) * CELL, (y + 0.5) * CELL, 3.5, 0, Math.PI * 2)
+  ctx.fill()
+}
+
+/** A trapdoor: a square with a cross in it. */
+function drawPit(ctx: CanvasRenderingContext2D, p: Pit): void {
+  const [x, y, w] = [p.x * CELL + 4, p.y * CELL + 4, CELL * 2 - 8]
+  ctx.strokeStyle = INK
+  ctx.lineWidth = 2.5
+  ctx.strokeRect(x, y, w, w)
+  if (p.open) {
+    ctx.fillStyle = INK
+    ctx.fillRect(x, y, w, w)
+    return
+  }
+  ctx.beginPath()
+  ctx.moveTo(x, y)
+  ctx.lineTo(x + w, y + w)
+  ctx.moveTo(x + w, y)
+  ctx.lineTo(x, y + w)
+  ctx.stroke()
 }
 
 /** Steps that narrow the way they lead. */
@@ -373,6 +404,20 @@ function drawItem(ctx: CanvasRenderingContext2D, item: Item): void {
     ctx.arc(x, y + 3, 6, -Math.PI / 3, Math.PI * 1.33)
     ctx.lineTo(x - 2, y - 8)
     ctx.fillStyle = item.kind === 'greater' ? '#8c2fa3' : '#d0393f'
+  } else if (item.kind === 'chest') {
+    ctx.rect(x - 9, y - 6, 18, 13)
+    ctx.moveTo(x - 9, y - 1)
+    ctx.lineTo(x + 9, y - 1)
+    ctx.rect(x - 1.5, y - 2.5, 3, 4)
+    ctx.fillStyle = '#b9834a'
+  } else if (item.kind === 'key') {
+    ctx.arc(x - 5, y, 4, 0, Math.PI * 2)
+    ctx.moveTo(x - 1, y)
+    ctx.lineTo(x + 8, y)
+    ctx.lineTo(x + 8, y + 4)
+    ctx.moveTo(x + 4, y)
+    ctx.lineTo(x + 4, y + 3)
+    ctx.fillStyle = '#e2b13c'
   } else if (item.kind === 'armor') {
     ctx.moveTo(x - 7, y - 7)
     ctx.lineTo(x + 7, y - 7)

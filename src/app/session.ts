@@ -3,10 +3,11 @@ import type { Actor, Hero } from '../engine/actor'
 import { monsterTurn } from '../engine/ai'
 import { type Build, PRESETS, goldFor, goldSpent } from '../engine/build'
 import { companionStep } from '../engine/companion'
-import { type Option, type PotionId, isBonus, isForFriend, isHarm, nameList } from '../engine/fight'
+import { type Option, type PotionId, isAimed, isBonus, isForFriend, nameList } from '../engine/fight'
 import { Game, MAX_PARTY } from '../engine/game'
 import { type Point, apart, at, canSee } from '../engine/grid'
 import { loadBuilds, saveBuilds } from './builds'
+import { Sounds } from './sound'
 import { type PastRun, loadPast, loadRun, savePast, saveRun } from './saved'
 
 /** A number to tell a monster from others of its kind in the same group, or empty if there are none. */
@@ -30,10 +31,13 @@ export class Session {
   game: Game | null = null
   /** Ids of the characters picked to go down next. */
   chosen: string[] = []
+  /** Where they'll go, by its id in adventures.ts. */
+  place = 'floors'
+  readonly sounds = new Sounds()
   private targetId: number | null = null
   /** Whom each hero is helping, by id, if not themself. */
   private friends = new Map<number, number>()
-  private walk: { path: Point[]; exploring: boolean; alerts: number } | null = null
+  private walk: { path: Point[]; exploring: boolean; alerts: number; until?: Actor } | null = null
   private version = 0
   private listeners = new Set<() => void>()
 
@@ -45,6 +49,7 @@ export class Session {
     } catch {
       saveRun(null)
     }
+    this.sounds.hear(this.game)
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -56,6 +61,7 @@ export class Session {
 
   private changed(keep = true): void {
     this.version++
+    this.sounds.hear(this.game)
     if (keep && this.game) this.saved = saveRun(this.game.over ? null : this.game.save())
     for (const listener of this.listeners) listener()
   }
@@ -80,12 +86,22 @@ export class Session {
     this.changed(false)
   }
 
+  toggleSound(): void {
+    this.sounds.toggle()
+    this.changed(false)
+  }
+
   // ---- the game ----
 
   /** Take a character into the party, or out of it. */
   choose(id: string): void {
     if (this.chosen.includes(id)) this.chosen = this.chosen.filter((c) => c !== id)
     else if (this.chosen.length < MAX_PARTY) this.chosen = [...this.chosen, id]
+    this.changed(false)
+  }
+
+  goPlace(id: string): void {
+    this.place = id
     this.changed(false)
   }
 
@@ -97,7 +113,7 @@ export class Session {
   start(): void {
     const { party } = this
     if (!party.length) return
-    this.game = new Game(party, party.reduce((sum, b) => sum + Math.floor(goldFor(b) - goldSpent(b)), 0))
+    this.game = new Game(party, party.reduce((sum, b) => sum + Math.floor(goldFor(b) - goldSpent(b)), 0), this.place)
     this.targetId = null
     this.friends.clear()
     this.walk = null
@@ -190,15 +206,15 @@ export class Session {
     if (game.over) return
     change(game)
     if (game.over) {
-      const { party, level, depth, gold, killer } = game
-      this.past = [{ name: nameList(party), className: party.length > 1 ? '' : party[0].character.className, level, depth, gold, killer }, ...this.past].slice(0, MOST_PAST)
+      const { party, level, depth, gold, killer, where } = game
+      this.past = [{ name: nameList(party), className: party.length > 1 ? '' : party[0].character.className, level, depth, gold, killer, place: where }, ...this.past].slice(0, MOST_PAST)
       savePast(this.past)
     }
     this.changed()
   }
 
   perform(o: Option): void {
-    this.act((game) => game.perform(o, isHarm(o) ? this.target : null, this.friend))
+    this.act((game) => game.perform(o, isAimed(o) ? this.target : null, this.friend))
   }
 
   endTurn(): void {
@@ -212,6 +228,35 @@ export class Session {
 
   rest(): void {
     this.act((game) => game.shortRest())
+  }
+
+  goOut(): void {
+    this.act((game) => game.goOut())
+  }
+
+  comeBack(): void {
+    this.act((game) => game.comeBack())
+  }
+
+  goUp(): void {
+    this.act((game) => game.goUp())
+  }
+
+  climbDown(): void {
+    this.act((game) => game.climbDown())
+  }
+
+  search(): void {
+    this.walk = null
+    this.act((game) => game.search())
+  }
+
+  pickLock(): void {
+    this.act((game) => game.pickLock())
+  }
+
+  forceLock(): void {
+    this.act((game) => game.forceLock())
   }
 
   descend(): void {
@@ -240,13 +285,17 @@ export class Session {
 
   get canExplore(): boolean {
     const { game } = this
-    return !!game && game.mode === 'explore' && game.inSight.length === 0 && game.frontier !== null
+    return !!game && game.mode === 'explore' && game.inSight.length === 0 && (game.frontier ?? game.blockage) !== null
   }
 
   explore(): void {
     const { game } = this
     if (!this.canExplore) return
-    this.walk = { path: game!.route(game!.frontier!)!, exploring: true, alerts: game!.alerts }
+    const { frontier, alerts, blockage } = game!
+    // With a monster in the only way on, go as far as seeing it, and leave the rest to the player.
+    this.walk = frontier
+      ? { path: game!.route(frontier)!, exploring: true, alerts }
+      : { path: blockage!.path, exploring: true, alerts, until: blockage!.by }
     this.changed(false)
   }
 
@@ -323,7 +372,7 @@ export class Session {
       return
     }
     game.move(next)
-    if (game.alerts !== walk.alerts || game.over || game.mode !== 'explore') this.walk = null
+    if (game.alerts !== walk.alerts || game.over || game.mode !== 'explore' || (walk.until && game.inSight.includes(walk.until))) this.walk = null
     else if (!walk.path.length) {
       this.walk = null
       if (walk.exploring) return this.canExplore ? this.explore() : this.changed()

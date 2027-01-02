@@ -1,7 +1,7 @@
 /** Anyone in a fight: a hero or a monster, with what's happened to them. */
 import { type Ability, type Character, type Giant, PROFICIENCY, type Spell, type Weapon, modifier } from './characters'
 import { type Build, makeCharacter } from './build'
-import type { Point } from './grid'
+import type { Loot, Point } from './grid'
 import type { MonsterKind } from './monsters'
 
 /** Advantage on the next attack against someone: for whoever made it, or for anyone. */
@@ -42,6 +42,14 @@ export class Actor implements Point {
   gold: MonsterKind['gold']
   shooter = false
   group = -1
+  /** Whether killing it, and any others like this, wins. */
+  last = false
+  /** Whether it never leaves its room. */
+  stays = false
+  /** Lying in wait, and not yet seen. */
+  lurking = false
+  /** What it carries, besides any coins. */
+  holds: Loot | null = null
   /** Has noticed the party. */
   awake = false
 
@@ -84,6 +92,13 @@ export class Actor implements Point {
   favored = false
   /** The weapon made a Sacred Weapon: empty until the first attack with one. */
   sacred: string | null = null
+  /** Whom it's holding on to and draining, by id. */
+  attached: number | null = null
+  /** Has hurt someone already down to half their Hit Points this turn. */
+  bloodlust = false
+  /** What acid has taken off its armor, and off attack rolls with each weapon. */
+  rust = 0
+  blunted = new Map<string, number>()
   /** On fire from a Searing Smite: whose, and the save to put it out. */
   burning: { by: number; dc: number; dice: number } | null = null
   /** Ends of someone's turns until their poison wears off, and who else keeps it Poisoned. */
@@ -144,7 +159,7 @@ export class Actor implements Point {
   }
 
   get ac(): number {
-    return this.character.ac + (this.shieldUp ? 5 : 0) + (this.wards.has('shield-of-faith') ? 2 : 0)
+    return this.character.ac - this.rust + (this.shieldUp ? 5 : 0) + (this.wards.has('shield-of-faith') ? 2 : 0)
   }
 
   get speed(): number {
@@ -229,7 +244,7 @@ export class Actor implements Point {
   calm(): void {
     this.raging = 0
     this.favored = false
-    this.sacred = this.burning = null
+    this.sacred = this.burning = this.attached = null
   }
 
   /** Whether it can make an Opportunity Attack. */
@@ -247,9 +262,14 @@ export class Actor implements Point {
     return this.carried.get(weapon.stock ?? weapon.id) ?? 1
   }
 
+  /** What acid has taken off attack rolls with a weapon. */
+  blunt(weapon: Weapon): number {
+    return this.blunted.get(weapon.stock ?? weapon.id) ?? 0
+  }
+
   /** Ready for a new turn. */
   refresh(): void {
-    this.actionUsed = this.bonusUsed = this.reactionUsed = this.disengaged = this.dodging = this.surged = this.aiming = this.reckless = this.frenzied = false
+    this.actionUsed = this.bonusUsed = this.reactionUsed = this.disengaged = this.dodging = this.surged = this.aiming = this.reckless = this.frenzied = this.bloodlust = false
     this.struck = null
     this.noReactions = this.shieldUp = this.jaunting = this.slotSpentThisTurn = false
     this.moved = this.dashes = 0
@@ -262,6 +282,8 @@ export class Hero extends Actor {
   build: Build
   /** Bonuses of magic weapons, by id, and of a wand. */
   magic: Record<string, number> = {}
+  /** Armor that acid has eaten through, by id. */
+  ruined: string | null = null
   /** Has a shield, whether or not it's in use. */
   ownsShield: boolean
   /** Hit Dice not yet spent. */

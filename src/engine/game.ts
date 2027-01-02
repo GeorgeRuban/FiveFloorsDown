@@ -4,12 +4,14 @@
  * everyone rolls Initiative and takes turns, as in fight.ts.
  */
 import { Actor, Hero } from './actor'
+import { ADVENTURES, type Adventure } from './adventures'
 import { type Build, ALWAYS_READY, CLASSES, hitDieOf, makeCharacter, spellsOn } from './build'
-import { die, roll, rollD20, signed } from './dice'
+import { PROFICIENCY } from './characters'
+import { type Edge, die, roll, rollD20, signed } from './dice'
 import { ARMOR, WEAPONS } from './equipment'
-import { Fight, POTIONS, type PotionId, d20Text, listed, withArticle } from './fight'
-import { FLOORS, makeFloor } from './floor'
-import { HEIGHT, type Item, NEIGHBORS, type Point, WIDTH, apart, at, canSee, canStep, pointOf, stepsFrom, visibleFrom } from './grid'
+import { Fight, POTIONS, type PotionId, type Step, d20Text, listed, withArticle, nameList, overPits } from './fight'
+import { type Floor, HEIGHT, type Item, type Lock, type Loot, NEIGHBORS, type Pit, type Point, type Room, type Tile, WIDTH, apart, at, canSee, canStep, onPit, pointOf, stepsFrom, visibleFrom } from './grid'
+import { SIZE } from './floor'
 import { MONSTERS } from './monsters'
 import { random } from './rng'
 import type { SpellItem } from './spells'
@@ -22,6 +24,32 @@ export const MAX_LEVEL = 3
 export const LEVEL_XP = [0, 0, 300, 900]
 /** Rounds with no enemy in sight before a fight is over. */
 const LOST_AFTER = 3
+/** What a town takes of the gold brought back to it. */
+const TAX = 0.1
+/** The chance that a group has come to the way in while the party was in town: 1 in this many. */
+const WANDER = 6
+/** The same for each search or try at a lock, which takes 10 minutes. The original checks 1 in 6 every half hour. */
+const WANDER_BY = 18
+/** Difficulty Class to notice what's hidden. */
+const HIDDEN = 15
+/** How far a search reaches, in squares: 30 feet. */
+const SEARCH = 6
+/** How near someone lying in wait lets the party come, in squares. */
+const POUNCE = 2
+/** Difficulty Class to leap clear of a pit or a falling spear. */
+const LEAP = 13
+/** Classes that can choose Perception as a skill, and are taken to have done so. */
+const WATCHFUL = ['Barbarian', 'Fighter', 'Rogue']
+
+/** A floor as the party left it. */
+interface Level {
+  floor: Floor
+  monsters: Actor[]
+  rests: number
+  /** Whether there was nowhere left to go there. */
+  done: boolean
+}
+
 export class Game extends Fight {
   /** Everyone who came down, living or dead. Their ids are their places here. */
   party: Hero[]
@@ -45,12 +73,35 @@ export class Game extends Fight {
   kills = 0
   killer = ''
 
-  constructor(builds: Build[], gold: number) {
+  /** Where the party has gone, by its id in adventures.ts. */
+  where: string
+  /** Whether the party is back in town, which it leaves by moving. */
+  inTown = false
+  /** Whether something will be waiting when the party comes back. */
+  private wandering = false
+  /** Gold found since the last visit to town. */
+  untaxed = 0
+  /** Keys found, by what they open. */
+  keys: string[] = []
+  /** Other floors that the party can go back to, by depth. */
+  levels: Record<number, Level> = {}
+
+  constructor(builds: Build[], gold: number, where = 'floors') {
     super()
+    this.where = where
     this.party = builds.map((b, i) => new Hero(i, b))
     this.gold = gold
     this.potions = { potion: 2 * builds.length, greater: 0 }
+    this.inTown = !!this.adventure.town
     this.enter(1)
+  }
+
+  get adventure(): Adventure {
+    return ADVENTURES[this.where]
+  }
+
+  get onLastFloor(): boolean {
+    return this.depth === this.adventure.floors
   }
 
   get depth(): number {
@@ -109,7 +160,7 @@ export class Game extends Fight {
   /** Living monsters the party can see, nearest first. */
   get inSight(): Actor[] {
     const { hero, eyes } = this
-    return this.alive.filter((m) => this.sees(eyes, m)).sort((a, b) => apart(a, hero) - apart(b, hero))
+    return this.alive.filter((m) => !m.lurking && this.sees(eyes, m)).sort((a, b) => apart(a, hero) - apart(b, hero))
   }
 
   /** Whoever an actor would fight. Monsters leave the fallen alone. */
@@ -134,13 +185,21 @@ export class Game extends Fight {
 
   // ---- the dungeon ----
 
-  private enter(depth: number): void {
-    const { floor, monsters } = makeFloor(depth, this.living.length)
+  /** Go to a floor: by the stairs with a mark, or else to a given spot, or else by one of the stairs down to it. */
+  private enter(depth: number, { stairs = 0, mark, spot }: { stairs?: number; mark?: string; spot?: Point } = {}): void {
+    // Without a town there's no going back.
+    if (this.floor && this.adventure.town) this.levels[this.depth] = { floor: this.floor, monsters: this.alive, rests: this.rests, done: !this.frontier }
+    const known = this.levels[depth]
+    delete this.levels[depth]
+    const { floor, monsters } = known ? { floor: known.floor, monsters: [] } : this.adventure.make(depth, this.living.length, stairs)
+    const landing = mark && known ? Object.entries(floor.links ?? {}).find(([, m]) => m === mark)?.[0] : undefined
+    const start = spot ?? (landing === undefined ? floor.start : pointOf(Number(landing)))
     this.floor = floor
-    this.monsters = []
+    this.monsters = known?.monsters ?? []
     for (const h of this.party) h.x = h.y = -1
-    for (const h of [this.hero, ...this.living.filter((x) => x !== this.hero)]) Object.assign(h, this.nearestFree(floor.start))
-    this.monsters = monsters.map((m) => {
+    for (const h of [this.hero, ...this.living.filter((x) => x !== this.hero)]) Object.assign(h, this.nearestFree(start))
+    // Whoever is new here stands where they were put, unless the party came down on top of them.
+    if (!known) this.monsters = monsters.map((m) => {
       const kind = MONSTERS[m.kind]
       const a = new Actor(this.nextId++, kind.stats, false, m)
       a.kind = kind.id
@@ -149,13 +208,19 @@ export class Game extends Fight {
       a.gold = kind.gold
       a.shooter = kind.shooter ?? false
       a.group = m.group
+      a.last = m.last ?? false
+      a.stays = m.stays ?? false
+      a.lurking = m.lurks ?? false
+      a.holds = m.holds ?? null
       return a
     })
-    this.rests = 0
+    for (const m of this.monsters) if (this.living.some((h) => this.at(h, m))) Object.assign(m, this.nearestFree(m))
+    this.rests = known?.rests ?? 0
     this.unaware = []
     this.met = []
     this.log('info', `${this.us} ${this.living.length > 1 ? 'reaches' : 'steps onto'} floor ${depth}`)
     this.look()
+    this.describe()
   }
 
   /** Mark what the party can see. */
@@ -173,12 +238,118 @@ export class Game extends Fight {
   /** Go down, resting on the landing: a Long Rest. */
   descend(): void {
     if (!this.atStairs) throw new Error('There are no stairs here')
+    const { hero, floor } = this
+    const here = at(hero.x, hero.y)
+    const stairs = floor.tiles.slice(0, here).filter((t) => t === 'down').length
+    const mark = floor.links?.[here]
     this.endCombat(false)
-    this.longRest()
-    this.enter(this.depth + 1)
+    // Only the first time: after that it would be too easy.
+    if (!this.levels[this.depth + 1]) this.longRest('on the stairs')
+    this.enter(this.depth + 1, { stairs, mark })
   }
 
-  private longRest(): void {
+  /** Whether these stairs lead up to a floor the party has been on. */
+  get canGoUp(): boolean {
+    return this.byWayOut && !this.inTown && !!this.levels[this.depth - 1] && this.inSight.length === 0
+  }
+
+  goUp(): void {
+    if (!this.canGoUp) throw new Error('Can’t go up now')
+    this.enter(this.depth - 1, { mark: this.floor.links?.[at(this.hero.x, this.hero.y)] })
+    this.notice()
+  }
+
+  private get byWayOut(): boolean {
+    return this.mode === 'explore' && this.floor.tiles[at(this.hero.x, this.hero.y)] === 'up'
+  }
+
+  /** Whether the party could go back to town. */
+  get canGoOut(): boolean {
+    return !!this.adventure.town && !this.inTown && this.byWayOut && this.inSight.length === 0
+  }
+
+  /** Go back to town for a Long Rest. It takes a day, and a share of what was found. */
+  goOut(): void {
+    if (!this.canGoOut) throw new Error('Can’t go out now')
+    this.inTown = true
+    const tax = Math.floor(this.untaxed * TAX)
+    this.gold -= tax
+    this.untaxed = 0
+    if (tax) this.log('info', `${this.us} pays ${tax} gold pieces in tax at the gate of ${this.adventure.town}`)
+    this.longRest(`in ${this.adventure.town}`)
+    this.repair()
+    this.rests = 0
+    this.wandering = die(WANDER) === 1
+  }
+
+  /** A smith makes good what acid has eaten. */
+  private repair(): void {
+    const worse = this.living.filter((h) => h.rust > 0 || h.blunted.size > 0 || h.ruined)
+    if (!worse.length) return
+    for (const h of worse) {
+      h.rust = 0
+      h.blunted.clear()
+      if (!h.ruined) continue
+      h.build.armor ??= h.ruined
+      h.ruined = null
+      this.rebuild(h)
+    }
+    this.log('info', `A smith makes good what acid did to the gear of ${listed(worse.map((h) => h.name))}`)
+  }
+
+  protected override corrode(h: Actor): void {
+    const armor = h instanceof Hero && ARMOR.find((a) => a.id === h.build.armor)
+    if (!armor) return
+    h.rust++
+    if (armor.ac - h.rust > 10) return this.log('info', `Acid eats into ${h.name}’s armor: AC ${h.ac}`)
+    h.rust = 0
+    h.ruined = armor.id
+    h.build.armor = null
+    this.rebuild(h)
+    this.log('info', `Acid destroys ${h.name}’s ${armor.name.toLowerCase()}: AC ${h.ac}`)
+  }
+
+  /** Leave town. Someone from this floor may have come this way since. */
+  comeBack(): void {
+    if (!this.inTown) throw new Error('Not in town')
+    this.inTown = false
+    if (!this.wandering) return
+    this.wandering = false
+    this.come()
+  }
+
+  /** A group that has left its room comes upon the party. */
+  private come(): void {
+    const groups = [...new Set(this.alive.filter((m) => !m.last && !m.stays).map((m) => m.group))]
+    if (!groups.length) return
+    const group = groups[Math.floor(random() * groups.length)]
+    const steps = stepsFrom(this.floor, this.hero)
+    const free = [...visibleFrom(this.floor, this.hero)].filter((i) => (steps.get(i) ?? 0) >= 3 && !this.occupant(pointOf(i).x, pointOf(i).y))
+    if (!free.length) return
+    // The nearest of them can be seen from the way in, and the rest are close behind.
+    const first = pointOf(free[Math.floor(random() * free.length)])
+    const near = [...stepsFrom(this.floor, first)].sort((a, b) => a[1] - b[1]).map(([i]) => i)
+    for (const m of this.alive.filter((x) => x.group === group)) {
+      m.lurking = false
+      const spot = near.find((i) => (steps.get(i) ?? 0) >= 3 && this.floor.tiles[i] === 'floor' && !this.occupant(pointOf(i).x, pointOf(i).y))
+      if (spot !== undefined) Object.assign(m, pointOf(spot))
+    }
+    this.met = this.met.filter((g) => g !== group)
+    this.unaware = this.unaware.filter((g) => g !== group)
+    this.notice()
+  }
+
+  /** Walking on from town means coming back first. */
+  override move(to: Point): boolean {
+    if (this.inTown) {
+      const { alerts } = this
+      this.comeBack()
+      if (this.alerts !== alerts) return false
+    }
+    return super.move(to)
+  }
+
+  private longRest(where: string): void {
     for (const h of this.living) {
       h.bonusHp = 0
       h.tempHp = 0
@@ -191,11 +362,11 @@ export class Game extends Fight {
       h.relentlessLeft = h.character.relentless ?? false
       h.hitDice = this.level
     }
-    this.log('heal', `${this.us} takes a Long Rest on the stairs and feels fresh`)
+    this.log('heal', `${this.us} takes a Long Rest ${where} and feels fresh`)
   }
 
   get canRest(): boolean {
-    return this.mode === 'explore' && this.rests < SHORT_RESTS && this.inSight.length === 0
+    return this.mode === 'explore' && !this.inTown && this.rests < SHORT_RESTS && this.inSight.length === 0
   }
 
   /** A Short Rest: spend Hit Dice on lost Hit Points, and get back what comes back. */
@@ -321,32 +492,61 @@ export class Game extends Fight {
 
   buy(id: PotionId): void {
     const { cost, name } = POTIONS[id]
-    if (this.gold < cost || this.mode !== 'explore' || this.floor.tiles[at(this.hero.x, this.hero.y)] !== 'up') throw new Error('Can’t buy that now')
+    if (this.gold < cost || !this.atShop) throw new Error('Can’t buy that now')
     this.gold -= cost
     this.potions[id]++
     this.log('find', `${this.us} buys a ${name}`)
   }
 
-  /** Whether the peddler who works the stairs is here. */
+  /** Whether there are potions for sale here: in town if there is one, or else from the peddler who works the stairs. */
   get atShop(): boolean {
-    return this.mode === 'explore' && this.floor.tiles[at(this.hero.x, this.hero.y)] === 'up'
+    return this.adventure.town ? this.inTown : this.byWayOut
   }
 
   private pickUp(): void {
     for (const h of this.standing) {
-      const here = this.floor.items.filter((i) => i.x === h.x && i.y === h.y)
+      const here = this.floor.items.filter((i) => i.x === h.x && i.y === h.y && !i.hidden && (i.kind !== 'chest' || (!i.lock && this.mode === 'explore')))
       if (!here.length) continue
       this.floor.items = this.floor.items.filter((i) => !here.includes(i))
       for (const item of here) this.gain(item, h)
     }
   }
 
-  private gain(item: Item, finder: Hero): void {
+  /** Open a chest, which may have a trap. */
+  private unpack(chest: Item & { kind: 'chest' }, finder: Hero): void {
+    this.log('info', `${finder.name} opens the ${chest.name}`)
+    if (chest.trapped) {
+      const save = this.savingThrow(finder, 'dex', finder.saveBonus('dex'))
+      if (save.total >= LEAP) this.log('info', `A spear falls from above, and misses (${save.text} vs DC ${LEAP})`)
+      else this.mishap(finder, 'Falling Spear', [1, 6], 'piercing', `A spear falls on ${finder.name} (${save.text} vs DC ${LEAP})`)
+    }
+    if (!this.over) for (const item of chest.holds) this.gain(item, finder)
+  }
+
+  /** Someone is hurt by the dungeon itself. Outside a fight, friends get them back on their feet. */
+  private mishap(h: Actor, what: string, dice: [number, number], type: string, how: string): void {
+    const it = new Actor(-1, { ...h.character, name: what, giant: undefined }, false, { x: -99, y: -99 })
+    this.means = 'fall'
+    this.damage(it, h, [{ amount: roll(dice), type }], how)
+    this.means = undefined
+    if (this.mode === 'explore' && h instanceof Hero && h.hp === 0 && !h.dead) {
+      h.regain(1)
+      h.prone = false
+      this.log('heal', `${h.name} comes round with 1 HP`, { ...this.spot(h), text: '+1' })
+    }
+  }
+
+  private gain(item: Loot | Item, finder: Hero): void {
     const found = (what: string) => this.log('find', `${finder.name} finds ${what}`, { ...this.spot(finder), text: '★' })
     if (item.kind === 'gold') {
       this.gold += item.amount
+      this.untaxed += item.amount
       found(`${item.amount} gold pieces`)
-    } else if (item.kind === 'potion' || item.kind === 'greater') {
+    } else if (item.kind === 'key') {
+      this.keys.push(item.opens)
+      found(`a ${item.name}`)
+    } else if (item.kind === 'chest') this.unpack(item, finder)
+    else if (item.kind === 'potion' || item.kind === 'greater') {
       this.potions[item.kind]++
       found(`a ${POTIONS[item.kind].name}`)
     } else if (!(item.kind === 'armor' ? this.gainArmor(finder, found) : this.gainWeapon(finder, found))) {
@@ -365,12 +565,14 @@ export class Game extends Fight {
     const fits = this.from(finder)
       .flatMap((h) => {
         const a = this.betterArmor(h)
-        return a ? [{ h, a, more: a.ac - h.character.ac }] : []
+        return a ? [{ h, a, more: a.ac - h.character.ac + h.rust }] : []
       })
       .sort((x, y) => y.more - x.more)
     if (!fits.length) return false
     const { h, a } = fits[0]
     h.build.armor = a.id
+    h.rust = 0
+    h.ruined = null
     this.rebuild(h)
     found(`${a.name.toLowerCase()} and ${h === finder ? 'puts it on' : `gives it to ${h.name}`}: AC ${h.character.ac}`)
     return true
@@ -445,30 +647,340 @@ export class Game extends Fight {
 
   /** The nearest place worth walking to: something to pick up, or the edge of what's been seen. */
   get frontier(): Point | null {
+    return this.nearestNew(this.reach(this.hero, Infinity), (s) => s.cost)
+  }
+
+  /** When there's nowhere new to walk to but there is beyond a monster: that monster, and the way up to it. */
+  get blockage(): { by: Actor; path: Point[] } | null {
+    if (this.mode !== 'explore' || this.frontier) return null
+    const steps = this.reach(this.hero, Infinity, true)
+    const to = this.nearestNew(steps, (s) => s.weight)
+    if (!to) return null
+    const path = Game.path(steps, at(to.x, to.y))
+    const isFoe = (p: Point) => this.alive.find((m) => this.at(m, p))
+    const n = path.findIndex(isFoe)
+    return n < 0 ? null : { by: isFoe(path[n])!, path: path.slice(0, n) }
+  }
+
+  private nearestNew(steps: Map<number, Step>, far: (s: Step) => number): Point | null {
     const { floor } = this
     let best: Point | null = null
     let bestCost = Infinity
-    for (const [i, s] of this.reach(this.hero, Infinity)) {
-      if (s.cost === 0 || s.cost >= bestCost) continue
+    for (const [i, s] of steps) {
+      if (s.cost === 0 || far(s) >= bestCost) continue
       const p = pointOf(i)
       const edge = NEIGHBORS.some(([dx, dy]) => !floor.seen[at(p.x + dx, p.y + dy)])
-      if (edge || floor.items.some((item) => item.x === p.x && item.y === p.y)) [best, bestCost] = [p, s.cost]
+      const lock = () => NEIGHBORS.slice(0, 4).some(([dx, dy]) => floor.tiles[at(p.x + dx, p.y + dy)] === 'locked' && this.worthTrying(floor.doors?.[at(p.x + dx, p.y + dy)]))
+      if (edge || lock() || floor.items.some((item) => item.x === p.x && item.y === p.y && !item.hidden && (item.kind !== 'chest' || !item.lock || this.worthTrying(item.lock)))) [best, bestCost] = [p, far(s)]
     }
     return best
   }
 
-  /** The stairs down, if they've been seen. */
+  /** The nearest stairs down that have been seen, if any. */
   get stairs(): Point | null {
-    const i = this.floor.tiles.indexOf('down')
-    return i >= 0 && this.floor.seen[i] ? pointOf(i) : null
+    return this.nearestTile('down')
+  }
+
+  /** The nearest way out to town that has been seen, if any. */
+  get wayOut(): Point | null {
+    return this.adventure.town ? this.nearestTile('up') : null
+  }
+
+  private nearestTile(tile: Tile): Point | null {
+    const { tiles, seen } = this.floor
+    const all = tiles.flatMap((t, i) => (t === tile && seen[i] ? [pointOf(i)] : []))
+    if (all.length < 2) return all[0] ?? null
+    const steps = this.reach(this.hero, Infinity, true)
+    const far = (p: Point) => steps.get(at(p.x, p.y))?.weight ?? Infinity
+    return all.sort((a, b) => far(a) - far(b))[0]
   }
 
   /** See and be seen. Returns whether something new should stop a walk. */
   protected override arrive(me: Actor): boolean {
     this.look()
-    if (!me.hero) return false
+    if (!me.hero) return this.tread(me)
+    const { alerts } = this
+    this.describe()
+    this.spy()
+    if (this.tread(me)) return true
     this.pickUp()
-    return this.notice()
+    if (this.over) return true
+    this.tryLock()
+    return this.notice() || this.alerts !== alerts
+  }
+
+  // ---- what's hidden, and what's locked ----
+
+  /** The room the leader is in, if there's anything to say about it. */
+  get room(): Room | null {
+    const here = at(this.hero.x, this.hero.y)
+    return this.floor.rooms?.find((r) => r.squares.includes(here)) ?? null
+  }
+
+  /** What there is to say about it now. */
+  get roomText(): string {
+    const { room } = this
+    if (!room) return ''
+    const group = this.floor.rooms!.indexOf(room)
+    return room.who && this.alive.some((m) => m.group === group) ? `${room.text} ${room.who}` : room.text
+  }
+
+  /** Say what a room is like, the first time. */
+  private describe(): void {
+    const { room } = this
+    if (!room || room.entered) return
+    room.entered = true
+    this.log('find', `${room.name}: ${this.roomText}`)
+  }
+
+  private perceptionOf(h: Hero): number {
+    return h.mod('wis') + (h.build.species === 'elf' || WATCHFUL.includes(h.build.className) ? PROFICIENCY : 0)
+  }
+
+  /** Secret doors and pits near someone that nobody has found, by any of their squares. */
+  private secretsNear(h: Hero, squares: number): { doors: number[]; pits: Pit[] } {
+    const near = (p: Point) => apart(h, p) <= squares && canSee(this.floor, h, p)
+    const doors: number[] = []
+    for (let y = h.y - squares; y <= h.y + squares; y++) {
+      for (let x = h.x - squares; x <= h.x + squares; x++) if (x >= 0 && y >= 0 && this.floor.tiles[at(x, y)] === 'secret' && near({ x, y })) doors.push(at(x, y))
+    }
+    return { doors, pits: (this.floor.pits ?? []).filter((p) => !p.found && pitSquares(p).some(near)) }
+  }
+
+  /** Show what's been found. Returns what to call it. */
+  private reveal({ doors, pits }: { doors: number[]; pits: Pit[] }): string[] {
+    for (const i of doors) this.floor.tiles[i] = 'door'
+    for (const p of pits) p.found = true
+    if (doors.length || pits.length) this.look()
+    return [...doors.map(() => 'a secret door'), ...pits.map(() => 'a pit under a trapdoor, and wedges it shut')]
+  }
+
+  /** Whoever is watchful enough sees what's hidden close by, without searching. */
+  private spy(): void {
+    if (this.mode !== 'explore' || !this.floor.rooms) return
+    for (const h of this.standing) {
+      if (10 + this.perceptionOf(h) < HIDDEN) continue
+      const found = this.reveal(this.secretsNear(h, POUNCE))
+      if (!found.length) continue
+      this.alerts++
+      this.log('find', `${h.name} notices ${listed(found)}`, { ...this.spot(h), text: '!' })
+    }
+  }
+
+  /** Whether there could be anything to find. */
+  get canSearch(): boolean {
+    return this.mode === 'explore' && !this.inTown && !!this.floor.rooms && this.inSight.length === 0
+  }
+
+  /** Everyone looks for what's hidden, led by whoever is best at it. */
+  search(): void {
+    if (!this.canSearch) throw new Error('Can’t search now')
+    const h = this.standing.reduce((a, b) => (this.perceptionOf(b) > this.perceptionOf(a) ? b : a))
+    const d20 = rollD20(this.standing.length > 1 ? 1 : 0, h.lucky)
+    const total = d20.value + this.perceptionOf(h)
+    const found: string[] = []
+    if (total >= HIDDEN) {
+      const { hero, floor } = this
+      found.push(...this.reveal(this.secretsNear(hero, SEARCH)))
+      for (const i of floor.items) {
+        if (apart(i, hero) > SEARCH || !canSee(floor, hero, i)) continue
+        if (i.hidden) {
+          i.hidden = false
+          found.push('something hidden')
+        }
+        if (i.kind === 'chest' && i.trapped) {
+          i.trapped = false
+          found.push(`a trap on the ${i.name}, and disarms it`)
+        }
+      }
+    }
+    this.log(found.length ? 'find' : 'info', `${h.name} searches${this.standing.length > 1 ? ' with help' : ''} (Perception ${d20Text(d20)}${signed(this.perceptionOf(h))} = ${total} vs DC ${HIDDEN}) and finds ${found.length ? listed(found) : 'nothing'}`)
+    this.pickUp()
+    this.takeTime()
+  }
+
+  /** Ten minutes go by, in which something may turn up. */
+  private takeTime(): void {
+    if (!this.over && this.mode === 'explore' && die(WANDER_BY) === 1) this.come()
+  }
+
+  /** The pit under the leader's feet, found or not. */
+  private get pitHere(): Pit | undefined {
+    return this.floor.pits?.find((p) => onPit(p, this.hero))
+  }
+
+  /** Whether the leader stands on a pit that's been found. */
+  get canClimbDown(): boolean {
+    return this.mode === 'explore' && this.inSight.length === 0 && !!this.pitHere?.found
+  }
+
+  /** Go down a pit the slow way. */
+  climbDown(): void {
+    if (!this.canClimbDown) throw new Error('There’s no pit here')
+    const { to } = this.pitHere!
+    this.log('info', `${this.us} climbs down into the pit`)
+    this.enter(this.depth + 1, { spot: to })
+    this.notice()
+  }
+
+  /** Someone steps somewhere, perhaps onto a pit, which opens under everyone on it. Returns whether it did. */
+  protected override tread(me: Actor): boolean {
+    const pit = this.floor.pits?.find((p) => !p.found && onPit(p, me))
+    if (!pit || overPits(me)) return false
+    const fighting = this.mode === 'combat'
+    pit.found = pit.open = true
+    this.alerts++
+    const on = this.everyone.filter((a) => onPit(pit, a) && !overPits(a))
+    this.log('info', `The floor opens under ${nameList(on)}: a pit 20 ft deep`, { ...this.spot(me), text: 'Pit!' }, me)
+    const fell: { a: Actor; text: string }[] = []
+    for (const a of on) {
+      // Whoever is down already is pulled clear.
+      const save = a.hp > 0 ? this.savingThrow(a, 'dex', a.saveBonus('dex')) : null
+      const text = save ? ` (${save.text} vs DC ${LEAP})` : ''
+      if (save && save.total < LEAP) fell.push({ a, text })
+      else this.log('info', `${a.name} ${save ? 'leaps' : 'is pulled'} clear${text}`, undefined, a)
+      // In a fight those who fall climb straight out again, so as not to split it over two floors.
+      const aside = fighting || fell.at(-1)?.a !== a ? this.nearestFree(a) : null
+      if (aside) this.place(a, aside)
+      this.drag(a)
+    }
+    for (const { a, text } of fell) {
+      if (this.over) return true
+      this.mishap(a, 'Pit', [2, 6], 'bludgeoning', `${a.name} falls 20 ft${text}`)
+      if (this.mode !== 'combat' || a.hp === 0) continue
+      this.log('info', `${a.name} climbs out, and lies Prone at the edge`, undefined, a)
+      a.prone = true
+      if (a === this.actor) this.getUp(a)
+    }
+    if (this.over || fighting) return true
+    if (!fell.length) {
+      this.wedge()
+      return true
+    }
+    pit.open = false
+    if (this.living.length > fell.length) this.log('info', 'The others climb down after')
+    this.enter(this.depth + 1, { spot: pit.to })
+    for (const { a } of fell) a.prone = true
+    this.notice()
+    if (this.mode === 'explore') for (const { a } of fell) a.prone = false
+    return true
+  }
+
+  /** See to any pits left gaping, now that there's time. */
+  private wedge(): void {
+    for (const p of this.floor.pits ?? []) {
+      if (!p.open) continue
+      p.open = false
+      this.log('info', `${this.us} wedges the trapdoor shut, so that the pit is safe to cross`)
+    }
+  }
+
+  private worthTrying(lock?: Lock): boolean {
+    return !!lock && (!lock.tried || (!!lock.key && this.keys.includes(lock.key)))
+  }
+
+  /** The lock in front of the leader, and what it's on. */
+  get lock(): { on: Lock; name: string; door: number | null } | null {
+    if (this.mode !== 'explore' || this.inTown) return null
+    const { hero, floor } = this
+    const chest = floor.items.find((i) => i.kind === 'chest' && i.lock && !i.hidden && this.at(hero, i))
+    if (chest?.kind === 'chest') return { on: chest.lock!, name: chest.name, door: null }
+    for (const [dx, dy] of NEIGHBORS.slice(0, 4)) {
+      const i = at(hero.x + dx, hero.y + dy)
+      const door = floor.tiles[i] === 'locked' ? floor.doors?.[i] : undefined
+      if (door) return { on: door, name: door.name, door: i }
+    }
+    return null
+  }
+
+  /** Come up to a lock: open it with a key, or find that it's locked. */
+  private tryLock(): void {
+    const { lock } = this
+    if (!lock) return
+    const { on, name } = lock
+    if (on.key && this.keys.includes(on.key)) {
+      this.log('find', `${this.hero.name} has the key to the ${name}`)
+      this.unlock()
+    } else if (!on.tried) {
+      this.alerts++
+      this.log('info', `The ${name} ${name.endsWith('s') ? 'are' : 'is'} locked`)
+    }
+    on.tried = true
+  }
+
+  private unlock(): void {
+    const { lock, floor, hero } = this
+    if (lock!.door !== null) {
+      floor.tiles[lock!.door] = 'open'
+      this.look()
+      this.notice()
+      return
+    }
+    for (const i of floor.items) if (i.kind === 'chest' && this.at(hero, i)) delete i.lock
+    this.pickUp()
+  }
+
+  /** Who's best at picking the lock in front of the party: someone who can use Thieves' Tools. */
+  get picker(): { hero: Hero; bonus: number } | null {
+    const able = this.lock ? this.standing.filter((h) => h.build.className === 'Rogue' || h.build.background === 'criminal') : []
+    return best(able.map((hero) => ({ hero, bonus: hero.mod('dex') + PROFICIENCY })))
+  }
+
+  /** Who's best at forcing it. Soldiers are trained in Athletics. */
+  get forcer(): { hero: Hero; bonus: number } | null {
+    return this.lock && best(this.standing.map((hero) => ({ hero, bonus: hero.mod('str') + (hero.build.background === 'soldier' ? PROFICIENCY : 0) })))
+  }
+
+  pickLock(): void {
+    const { lock, picker } = this
+    if (!lock || !picker) throw new Error('Nobody can pick a lock here')
+    const { hero, bonus } = picker
+    const d20 = rollD20(0, hero.lucky)
+    const total = d20.value + bonus
+    const done = total >= lock.on.pick
+    this.log(done ? 'find' : 'info', `${hero.name} ${done ? 'picks' : 'can’t pick'} the lock of the ${lock.name} (Thieves’ Tools ${d20Text(d20)}${signed(bonus)} = ${total} vs DC ${lock.on.pick})`)
+    if (done) this.unlock()
+    this.takeTime()
+  }
+
+  /** Break it open. Each try leaves it weaker. */
+  forceLock(): void {
+    const { lock, forcer } = this
+    if (!lock || !forcer) throw new Error('There’s nothing to force here')
+    const { hero, bonus } = forcer
+    const d20 = rollD20(this.standing.length > 1 ? 1 : 0, hero.lucky)
+    const total = d20.value + bonus
+    const done = total >= lock.on.force
+    this.log(done ? 'find' : 'info', `${hero.name} ${done ? 'forces' : 'can’t force'} the ${lock.name}${this.standing.length > 1 ? ' with help' : ''} (Athletics ${d20Text(d20)}${signed(bonus)} = ${total} vs DC ${lock.on.force})${done ? '' : ', but it gives a little'}`)
+    if (!done) lock.on.force -= 5
+    const near = this.alive.filter((m) => m.group === lock.on.wakes)
+    if (done) this.unlock()
+    if (near.length && this.mode === 'explore') {
+      this.log('info', `The noise brings ${groupName(near)}`)
+      this.comeOut(near)
+      this.wake(near[0].group)
+      this.alerts++
+      this.fight(false)
+    }
+    this.takeTime()
+  }
+
+  /** Those lying in wait show themselves, and open any door they were behind. */
+  private comeOut(group: Actor[]): void {
+    for (const m of group) {
+      for (const [dx, dy] of m.lurking ? NEIGHBORS : []) {
+        const i = at(m.x + dx, m.y + dy)
+        if (this.floor.tiles[i] === 'secret' || this.floor.tiles[i] === 'door') this.floor.tiles[i] = 'open'
+      }
+      m.lurking = false
+    }
+    this.look()
+  }
+
+  /** Whether a group lying in wait has let someone come near enough. */
+  private pounces(group: Actor[]): boolean {
+    const behind = (m: Actor) => NEIGHBORS.some(([dx, dy]) => this.floor.tiles[at(m.x + dx, m.y + dy)] === 'secret')
+    return this.standing.some((h) => group.some((m) => apart(h, m) <= POUNCE && (canSee(this.floor, h, m) || behind(m))))
   }
 
   /** Check whether monsters notice the party. Returns whether anything happened. */
@@ -478,6 +990,23 @@ export class Game extends Fight {
     let ambush = true
     for (const group of new Set(this.alive.filter((m) => !m.awake).map((m) => m.group))) {
       const members = this.alive.filter((m) => m.group === group)
+      if (members.some((m) => m.lurking)) {
+        if (!this.pounces(members)) continue
+        const c = members[0].character
+        const hide = rollD20(0, false).value + (c.stealth || members[0].mod('dex'))
+        const spotter = best(this.standing.map((hero) => ({ hero, bonus: 10 + this.perceptionOf(hero) })))!
+        this.comeOut(members)
+        if (spotter.bonus < hide) {
+          this.log('info', `${capital(groupName(members))} ${members.length > 1 ? 'spring' : 'springs'} out of hiding! (Stealth ${hide} vs passive Perception ${spotter.bonus})`, undefined, members[0])
+          this.met.push(group)
+          this.wake(group)
+          this.alerts++
+          for (const m of members) m.hidden = true
+          this.fight(false, true)
+          return true
+        }
+        this.log('info', `${spotter.hero.name} spots ${groupName(members)} lying in wait (passive Perception ${spotter.bonus} vs Stealth ${hide})`)
+      }
       const watching = members.filter((m) => this.sees(this.standing, m))
       if (!watching.length) continue
       const names = groupName(members)
@@ -534,7 +1063,7 @@ export class Game extends Fight {
   // ---- combat ----
 
   /** Start a fight with everyone awake, or bring them into this one. */
-  private fight(ambush: boolean): void {
+  private fight(ambush: boolean, caught = false): void {
     const joining = this.alive.filter((m) => m.awake && !this.order.includes(m.id))
     if (this.mode === 'combat') {
       const actor = this.order[this.turn]
@@ -548,12 +1077,12 @@ export class Game extends Fight {
     this.unseenTurns = 0
     for (const h of this.living) {
       h.hidden = ambush
-      this.rollInitiative(h, h.character.athlete ? 1 : 0)
+      this.rollInitiative(h, (h.character.athlete ? 1 : 0) - (caught ? 1 : 0) as Edge)
     }
     for (const m of joining) this.rollInitiative(m, ambush ? -1 : 0)
     this.sortOrder([...this.living.map((h) => h.id), ...joining.map((m) => m.id)])
     this.turn = 0
-    this.log('info', `Initiative: ${this.order.map((id) => `${this.byId(id).name} ${this.byId(id).initiative}`).join(', ')}${ambush ? ' (surprise!)' : ''}`)
+    this.log('info', `Initiative: ${this.order.map((id) => `${this.byId(id).name} ${this.byId(id).initiative}`).join(', ')}${ambush || caught ? ' (surprise!)' : ''}`)
     this.startTurn()
   }
 
@@ -609,6 +1138,7 @@ export class Game extends Fight {
       m.turned = 0
       m.calm()
     }
+    this.wedge()
   }
 
   /** Whether the party has shaken off everyone who was after it. */
@@ -625,7 +1155,7 @@ export class Game extends Fight {
   private fallen(who: Actor): void {
     for (const h of this.party) h.poisonedBy.delete(who.id)
     const wasTurn = this.leaveOrder(who)
-    if (who.kind === 'ogre' && !this.alive.some((m) => m.kind === 'ogre')) {
+    if (who.last && !this.alive.some((m) => m.last)) {
       this.mode = 'won'
       return
     }
@@ -678,6 +1208,7 @@ export class Game extends Fight {
     this.kills++
     this.log('down', `${foe.name} dies`)
     if (foe.gold) this.floor.items.push({ ...this.spot(foe), kind: 'gold', amount: roll(foe.gold) })
+    if (foe.holds) this.floor.items.push({ ...this.spot(foe), ...foe.holds })
     this.gainXp(foe.xp)
     this.fallen(foe)
   }
@@ -693,14 +1224,30 @@ export class Game extends Fight {
   static load(text: string): Game {
     const data = JSON.parse(text, (_key, value) =>
       value?.$set ? new Set(value.$set) : value?.$map ? new Map(value.$map) : value) as Game
+    if (data.floor.tiles.length === SIZE.w * SIZE.h) spread(data.floor)
     if (data.floor.tiles.length !== WIDTH * HEIGHT) throw new Error('This save is from another version')
+    data.where ??= 'floors'
+    data.inTown ??= false
+    data.untaxed ??= 0
+    data.wandering ??= false
+    data.keys ??= []
+    data.levels ??= {}
+    for (const m of data.monsters) m.last ??= m.kind === 'ogre'
     const { party } = data as unknown as { party?: Hero[] }
     if (!party) return Game.loadSolo(data as Game & OldGame)
     const game = Object.assign(Object.create(Game.prototype) as Game, data)
     game.party = party.map((h) => Object.assign(Object.create(Hero.prototype) as Hero, h))
     game.monsters = data.monsters.map((a) => Object.assign(Object.create(Actor.prototype) as Actor, a))
     // Older saves lack this.
-    for (const a of [...game.party, ...game.monsters]) a.witheredBy ??= new Map()
+    for (const level of Object.values(game.levels)) level.monsters = level.monsters.map((a) => Object.assign(Object.create(Actor.prototype) as Actor, a))
+    for (const a of [...game.party, ...game.monsters]) {
+      a.lurking ??= false
+      a.holds ??= null
+      a.witheredBy ??= new Map()
+      a.blunted ??= new Map()
+      a.rust ??= 0
+      a.attached ??= null
+    }
     return game
   }
 
@@ -717,10 +1264,26 @@ export class Game extends Fight {
   }
 }
 
+const pitSquares = ({ x, y }: Point): Point[] => [{ x, y }, { x: x + 1, y }, { x, y: y + 1 }, { x: x + 1, y: y + 1 }]
+
+const capital = (text: string): string => text[0].toUpperCase() + text.slice(1)
+
+const best = <T extends { bonus: number }>(from: T[]): T | null =>
+  from.length ? from.reduce((a, b) => (b.bonus > a.bonus ? b : a)) : null
+
 /** What a lone hero's game kept in place of a party. */
 type OldGame = { hero: Actor } & Pick<Hero, 'build' | 'magic' | 'ownsShield' | 'hitDice' | 'newSpells'>
 
-export const isLast = (depth: number): boolean => depth === FLOORS
+/** Move a floor saved when sheets were smaller onto one of today's. */
+function spread(floor: Floor): void {
+  const wide = <T>(from: T[], rest: T): T[] => Array.from({ length: WIDTH * HEIGHT }, (_, i) => {
+    const { x, y } = pointOf(i)
+    return x < SIZE.w && y < SIZE.h ? from[y * SIZE.w + x] : rest
+  })
+  floor.tiles = wide(floor.tiles, 'wall')
+  floor.seen = wide(floor.seen, false)
+  floor.size = SIZE
+}
 
 /** "a Wolf", "2 Skeletons and a Zombie". */
 export function groupName(members: Actor[]): string {

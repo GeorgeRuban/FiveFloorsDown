@@ -1,0 +1,4 @@
+[submodule "hero-combat-applet"]
+	path = hero-combat-applet
+	url = https://github.com/GeorgeRuban/HeroCombatApplet.git
+	branch = master

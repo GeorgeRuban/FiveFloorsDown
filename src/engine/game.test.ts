@@ -10,7 +10,7 @@ import {
 import { ABILITIES, type Ability } from './characters'
 import { ARMOR, WEAPONS } from './equipment'
 import type { Option } from './fight'
-import { FLOORS, makeFloor } from './floor'
+import { FLOORS, SIZE, makeFloor } from './floor'
 import { Game } from './game'
 import { HEIGHT, type Tile, WIDTH, at, canSee, pointOf, stepsFrom, walkable } from './grid'
 import { MONSTERS } from './monsters'
@@ -47,7 +47,7 @@ function room(build: Build | Build[], rows: string[], setup: (game: Game) => voi
     const kind = Object.values(MONSTERS).find((m) => m.letter === ch)
     if (!kind) return
     const m = new Actor(100 + game.monsters.length, kind.stats, false, { x: x + 1, y: y + 1 })
-    Object.assign(m, { kind: kind.id, xp: kind.xp, perception: kind.perception, shooter: !!kind.shooter, awake: fighting, group: 0, gold: undefined })
+    Object.assign(m, { kind: kind.id, xp: kind.xp, perception: kind.perception, shooter: !!kind.shooter, awake: fighting, group: 0, gold: undefined, last: kind.id === 'ogre' })
     game.monsters.push(m)
   }))
   game.floor.tiles = tiles
@@ -525,6 +525,24 @@ describe('exploring', () => {
     expect(game.kills).toBe(1)
   })
 
+  test('someone unaware in the only way on is named, but not if there is another way or nothing beyond', () => {
+    const unseen = (x: number, y: number) => (g: Game) => {
+      Object.assign(g, { met: [0], unaware: [0] })
+      g.floor.seen[at(x, y)] = false
+    }
+    const a = room(Fighter, ['@.............k...'], unseen(19, 1), false)
+    expect(a.game.frontier).toBeNull()
+    expect(a.game.blockage!.by).toBe(a.foes[0])
+    expect(a.game.blockage!.path.at(-1)).toEqual({ x: 14, y: 1 })
+    // One who could be walked around isn't blamed.
+    const b = room(Fighter, ['####k#####', '@........k...', '####.#####'], unseen(14, 2), false)
+    expect(b.game.blockage!.by).toBe(b.foes[1])
+    const c = room(Fighter, ['@.............k...', '.#################'], unseen(1, 3), false)
+    expect(c.game.frontier).toEqual({ x: 1, y: 2 })
+    expect(c.game.blockage).toBeNull()
+    expect(room(Fighter, ['@.............k...'], undefined, false).game.blockage).toBeNull()
+  })
+
   test('rests', () => {
     const { game, me } = room(Wizard, ['@.>'], undefined, false)
     me.hp = 1
@@ -786,6 +804,120 @@ describe('a party', () => {
     })
     for (const n of [2, 3, 4]) expect(xp[n - 1] / xp[0] / n).toBeGreaterThan(0.95)
     for (const n of [2, 3, 4]) expect(xp[n - 1] / xp[0] / n).toBeLessThan(1.4)
+  })
+
+  test('an Orc charges as a Bonus Action, and still attacks', () => {
+    const { game, me, foes } = room(Fighter, ['@...........o'], (g) => {
+      g.turn = 1
+    })
+    rolls([19, 20], [12, 12])
+    monsterTurn(game)
+    expect(Math.abs(foes[0].x - me.x)).toBe(1)
+    expect(foes[0].bonusUsed).toBe(true)
+    expect(me.hp).toBeLessThan(me.maxHp)
+  })
+
+  test('a Stirge holds on, drains, and goes where its victim goes', () => {
+    const { game, me, foes } = room(Fighter, ['@t......'])
+    const [stirge] = foes
+    rolls([5, 20], [6, 6])
+    game.endTurn()
+    setRandomSource(mulberry32(1))
+    stirge.attached = me.id
+    expect(game.options(stirge).some((o) => o.kind === 'detach')).toBe(true)
+    game.order = [me.id, stirge.id]
+    game.turn = 0
+    me.refresh()
+    // No Opportunity Attack: it comes along.
+    game.move({ x: 6, y: 1 })
+    expect(Math.abs(stirge.x - me.x)).toBeLessThan(2)
+    const hp = me.hp
+    rolls([3, 4], [2, 4])
+    game.endTurn()
+    expect(me.hp).toBe(hp - 5)
+    expect(game.options(me).some((o) => o.kind === 'weapon')).toBe(false)
+    monsterTurn(game)
+    use(game, stirge, 'detach')
+    expect([stirge.attached, me.actionUsed]).toEqual([null, true])
+  })
+
+  test('a Gray Ooze eats armor and weapons, until a smith sees to them', () => {
+    const { game, me, foes } = room(Fighter, ['@j'])
+    const ac = me.ac
+    const weapon = me.character.weapons.find((w) => w.melee && !w.thrown)!
+    foes[0].hp = 99
+    foes[0].character = { ...foes[0].character, ac: 0 }
+    use(game, foes[0], weapon.id)
+    expect(me.blunt(weapon)).toBe(1)
+    setRandomSource(mulberry32(1))
+    game.endTurn()
+    foes[0].sappedBy.clear()
+    rolls([19, 20], [1, 8], [1, 8])
+    monsterTurn(game)
+    expect(me.ac).toBe(ac - 1)
+    expect(foes[0].character.steady).toBe(true)
+    // Leather falls apart at the first touch.
+    const thief = room(Rogue, ['@j'])
+    thief.me.hp = 30
+    const bare = 10 + thief.me.mod('dex')
+    ;(thief.game as unknown as { corrode(a: Actor): void }).corrode(thief.me)
+    expect([thief.me.ac, thief.me.ruined !== null]).toEqual([bare, true])
+    ;(thief.game as unknown as { repair(): void }).repair()
+    expect(thief.me.ac).toBeGreaterThan(bare)
+  })
+
+  test('an Ape hits twice, and throws a rock that it has to find again', () => {
+    const { game, me, foes } = room(Fighter, ['@........a'])
+    foes[0].character = { ...foes[0].character, speed: 0 }
+    me.hp = 40
+    game.endTurn()
+    rolls([10, 20], [3, 6], [3, 6])
+    monsterTurn(game)
+    expect(foes[0].carried.get('rock')).toBe(0)
+    rolls([6, 6])
+    game.endTurn()
+    expect(foes[0].carried.get('rock')).toBe(1)
+    Object.assign(foes[0], { x: 2 })
+    rolls([15, 20], [1, 4], [15, 20], [1, 4])
+    monsterTurn(game)
+  })
+
+  test('a gnoll that hurts someone Bloodied goes on to the next', () => {
+    const { game, foes } = room([Fighter, Cleric], ['@n..2'])
+    game.order = [foes[0].id, 0, 1]
+    game.party[0].hp = 3
+    setRandomSource(mulberry32(1))
+    foes[0].character = { ...foes[0].character, abilities: { ...foes[0].character.abilities, str: 40 } }
+    monsterTurn(game)
+    expect(foes[0].left('rampage')).toBe(0)
+    expect(foes[0].x).toBe(4)
+    expect(game.events.some((e) => e.text.includes('Rend') && e.text.includes(game.party[1].name))).toBe(true)
+  })
+
+  test('a beetle sprays everyone in front of it', () => {
+    const { game, foes } = room([Fighter, Cleric], ['@2', '..', 'b.'])
+    foes[0].character = { ...foes[0].character, speed: 0 }
+    game.order = [foes[0].id, 0, 1]
+    game.party.forEach((h) => { h.hp = 30 })
+    monsterTurn(game)
+    expect(game.party.every((h) => h.hp < 30)).toBe(true)
+    expect(foes[0].left('spray')).toBe(0)
+  })
+
+  test('a game saved on a smaller sheet still loads', () => {
+    setRandomSource(mulberry32(12))
+    const game = new Game([Fighter], 0)
+    const old = JSON.parse(game.save())
+    const small = <T>(from: T[]) => Array.from({ length: SIZE.w * SIZE.h }, (_, i) => from[at(i % SIZE.w, Math.floor(i / SIZE.w))])
+    old.floor.tiles = small(old.floor.tiles)
+    old.floor.seen = small(old.floor.seen)
+    delete old.floor.size
+    delete old.where
+    for (const key of ['inTown', 'untaxed', 'wandering']) delete old[key]
+    for (const m of old.monsters) delete m.last
+    const back = Game.load(JSON.stringify(old))
+    expect(back.floor).toEqual(game.floor)
+    expect(back.adventure).toBe(game.adventure)
   })
 
   test('a game saved before there were parties still loads', () => {

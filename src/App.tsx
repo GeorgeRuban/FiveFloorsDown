@@ -60,6 +60,12 @@ function onKey(session: Session, e: KeyboardEvent): void {
       case 'r':
         if (game.canRest) session.rest()
         return true
+      case 's':
+        if (game.canSearch) session.search()
+        return true
+      case '<':
+        if (game.canGoUp) session.goUp()
+        return true
       case '>':
         if (game.atStairs) session.descend()
         else if (game.mode === 'explore' && game.stairs) session.goTo(game.stairs)
@@ -92,15 +98,20 @@ export default function App() {
   return (
     <div className="app">
       <header className="masthead">
-        <h1>Five Floors Down</h1>
+        <h1>{game?.adventure.name ?? 'Five Floors Down'}</h1>
         {game && (
           <p className="status" aria-live="polite">
             Floor {game.depth}{game.mode === 'combat' && ` · Round ${game.round} · ${game.herosTurn && alone ? 'Your turn' : `${game.actor.name}’s turn`}`}
           </p>
         )}
-        {game && !game.over && (
-          <button onClick={() => confirm(`Abandon ${us}? This descent will be lost.`) && session.leave()}>Abandon</button>
-        )}
+        <div className="masthead-buttons">
+          <button aria-pressed={session.sounds.on} title={session.sounds.on ? 'Turn sound off' : 'Turn sound on'} onClick={() => session.toggleSound()}>
+            {session.sounds.on ? '🔊 Sound' : '🔇 Muted'}
+          </button>
+          {game && !game.over && (
+            <button onClick={() => confirm(`Abandon ${us}? This descent will be lost.`) && session.leave()}>Abandon</button>
+          )}
+        </div>
       </header>
 
       <main>
@@ -110,10 +121,10 @@ export default function App() {
               <DungeonMap session={session} />
               {game.over ? (
                 <section className="actions ending" aria-live="polite">
-                  <h2>{game.mode === 'won' ? 'The last floor is yours' : alone ? `${us} is dead` : 'The party has fallen'}</h2>
+                  <h2>{game.mode === 'won' ? game.adventure.won : alone ? `${us} is dead` : 'The party has fallen'}</h2>
                   <p>
                     {game.mode === 'won'
-                      ? `${nameList(game.living)} ${game.living.length > 1 ? 'climb' : 'climbs'} back into daylight at level ${game.level}, with ${game.gold} gold pieces and ${game.kills} kills.`
+                      ? `${nameList(game.living)} ${game.living.length > 1 ? 'climb' : 'climbs'} back into daylight at level ${game.level}, with ${game.gold} gold pieces and ${game.kills} ${game.kills === 1 ? 'kill' : 'kills'}.`
                       : `${alone ? 'Killed' : 'Finished off'} by ${withArticle(game.killer)} on floor ${game.depth}, at level ${game.level}, after ${game.kills} ${game.kills === 1 ? 'kill' : 'kills'}.`}
                   </p>
                   <button className="primary" onClick={() => session.leave()}>Go down again</button>
@@ -131,6 +142,7 @@ export default function App() {
                   Arrows, numpad or <kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd> <kbd>y</kbd> <kbd>u</kbd> <kbd>b</kbd> <kbd>n</kbd> move, and attack
                   whoever is in the way. <kbd>1</kbd>–<kbd>9</kbd> choose an action, <kbd>t</kbd> the next target, <kbd>Space</kbd> ends the turn.
                   {!alone && <> <kbd>p</kbd> picks the next companion: to lead, or in a fight to help.</>}
+                  {game.floor.rooms && <> <kbd>s</kbd> searches for what’s hidden, and <kbd>&lt;</kbd> goes back up stairs.</>}
                   {' '}<kbd>c</kbd> hands whoever’s turn it is to the computer, or takes them back.
                 </p>
               </details>
@@ -144,6 +156,14 @@ export default function App() {
         available at <a href="https://www.dndbeyond.com/srd">https://www.dndbeyond.com/srd</a>. The SRD 5.2.1 is licensed
         under the Creative Commons Attribution 4.0 International License, available at{' '}
         <a href="https://creativecommons.org/licenses/by/4.0/legalcode">https://creativecommons.org/licenses/by/4.0/legalcode</a>.
+        The Orc has one Hit Die more than in SRD 5.1: this work includes material taken from the System Reference Document 5.1
+        (“SRD 5.1”) by Wizards of the Coast LLC and available at{' '}
+        <a href="https://dnd.wizards.com/resources/systems-reference-document">https://dnd.wizards.com/resources/systems-reference-document</a>.
+        The SRD 5.1 is licensed under the Creative Commons Attribution 4.0 International License available at{' '}
+        <a href="https://creativecommons.org/licenses/by/4.0/legalcode">https://creativecommons.org/licenses/by/4.0/legalcode</a>.
+        The Olde Island Fortress is adapted from <i>Morgansfort: The Western Lands Campaign</i>, © 2006–2014, 2017–2023 Chris
+        Gonnerman and Contributors, from <a href="https://www.basicfantasy.org">basicfantasy.org</a>, with new monsters and
+        redrawn maps, under <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.
         Icons made by Lorc, Delapouite and Caro Asercion, from <a href="https://game-icons.net">game-icons.net</a>, under{' '}
         <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>.
       </footer>

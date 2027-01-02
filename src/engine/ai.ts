@@ -1,8 +1,8 @@
 /** How monsters fight. */
 import type { Actor } from './actor'
-import type { Option } from './fight'
+import { type Option, attacksWith, overPits } from './fight'
 import type { Game } from './game'
-import { type Point, apart, at, canSee, pointOf, stepsFrom } from './grid'
+import { type Point, apart, at, canSee, pointOf, onPit, stepsFrom } from './grid'
 
 type Squares = ReturnType<Game['reach']>
 
@@ -12,10 +12,16 @@ export function monsterTurn(game: Game): void {
   const hero = prey(game, me)
   // Anything can end the turn early: death, or the fight being over.
   const stillGoing = () => game.mode === 'combat' && game.actor === me && me.hp > 0
-  if (me.turned > 0) flee(game, me)
+  if (me.attached !== null) { /* It holds on. */ } else if (me.turned > 0) flee(game, me)
   else {
     if (apart(me, hero) > 1 && !wouldRatherShoot(game, me, hero)) approach(game, me, hero)
+    // An Orc charges on toward whoever it can see.
+    if (stillGoing() && apart(me, hero) > 1 && me.character.aggressive && canSee(game.floor, me, hero)) {
+      game.perform({ kind: 'aggressive' }, hero)
+      approach(game, me, hero)
+    }
     if (stillGoing()) attack(game, me, hero)
+    if (stillGoing()) rampage(game, me)
     if (stillGoing() && !me.actionUsed) {
       // Too far to do anything else.
       game.perform({ kind: 'dash' })
@@ -40,7 +46,28 @@ function prey(game: Game, me: Actor): Actor {
 }
 
 function shots(game: Game, hero: Actor): Option[] {
-  return game.options(hero).filter((o) => o.kind === 'weapon')
+  return game.options(hero).filter((o) => o.kind === 'weapon' || (o.kind === 'spell' && o.spell.kind === 'save'))
+}
+
+/** What an attack is worth: the harm it does, with its own side spared. */
+function worth(game: Game, me: Actor, o: Option, hero: Actor): number {
+  const { average, friends } = game.preview(o, hero)!
+  return average * (o.kind === 'weapon' ? attacksWith(me, o.weapon) : 1) - friends * 10
+}
+
+/** A gnoll goes for someone else near enough, once it has had blood. */
+function rampage(game: Game, me: Actor): void {
+  const o = game.options(null).find((x) => x.kind === 'rampage')
+  if (!o) return
+  const near = stops(game, game.reach(me, Math.floor(me.speed / 2)))
+  const next = game.enemiesOf(me).filter((h) => near.some((p) => apart(p, h) <= 1 && canSee(game.floor, p, h))).sort((a, b) => apart(a, me) - apart(b, me) || a.hp - b.hp)[0]
+  if (!next) return
+  game.perform(o)
+  if (apart(me, next) > 1) approach(game, me, next)
+  if (game.mode !== 'combat' || game.actor !== me || me.hp === 0) return
+  const bite = shots(game, next).find((x) => x.kind === 'weapon' && x.weapon.melee)
+  if (bite) game.perform(bite, next)
+  me.actionUsed = true
 }
 
 function wouldRatherShoot(game: Game, me: Actor, hero: Actor): boolean {
@@ -56,15 +83,17 @@ function attack(game: Game, me: Actor, hero: Actor): void {
   }
   // Anyone in reach will do, if not the one it was after.
   const best = (shots(game, hero).length ? [hero] : game.enemiesOf(me)).flatMap((h) => shots(game, h).map((o) => ({ o, h })))
-    .map(({ o, h }) => ({ o, h, average: game.preview(o, h)!.average }))
+    .map(({ o, h }) => ({ o, h, average: worth(game, me, o, h) }))
     .sort((a, b) => b.average - a.average)[0]
-  if (best) game.perform(best.o, best.h)
+  if (best && best.average > 0) game.perform(best.o, best.h)
 }
 
 /** Free squares it can stop on, itself included. */
 function stops(game: Game, squares: Squares): Point[] {
   return [...squares.keys()].map(pointOf).filter((p) => {
     const who = game.occupant(p.x, p.y)
+    // Whoever jumps a pit has to land beyond it.
+    if (!game.actor.character.flies && overPits(game.actor) && game.floor.pits?.some((pit) => (pit.open || !pit.found) && onPit(pit, p))) return false
     return !who || who === game.actor
   })
 }

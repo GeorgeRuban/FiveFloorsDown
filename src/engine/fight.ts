@@ -11,7 +11,7 @@ import {
   type D20, type Dice, type Edge, averageBestOfTwo, averageOf, critChance, diceText, die, hitChance, roll, rollD20,
   saveFailChance, signed,
 } from './dice'
-import { type Floor, NEIGHBORS, type Point, apart, at, between, canSee, canStep, clearLine, pointOf, visibleFrom, walkable } from './grid'
+import { type Floor, NEIGHBORS, type Point, apart, at, between, canSee, canStep, clearLine, isHole, pointOf, visibleFrom, walkable } from './grid'
 import { RESISTANCE } from './spells'
 
 /** Squares that Cloud's Jaunt and Misty Step reach. */
@@ -29,14 +29,14 @@ export type Option =
   | { kind: 'spell'; spell: Spell }
   | {
     kind:
-      | 'dash' | 'disengage' | 'dodge' | 'secondWind' | 'adrenalineRush' | 'jaunt' | 'cunningDash' | 'cunningDisengage'
-      | 'steadyAim' | 'actionSurge' | 'firstAid' | 'rage' | 'reckless' | 'layOnHands' | 'sacredWeapon' | PotionId
+      | 'dash' | 'disengage' | 'dodge' | 'secondWind' | 'adrenalineRush' | 'jaunt' | 'cunningDash' | 'cunningDisengage' | 'aggressive'
+      | 'steadyAim' | 'actionSurge' | 'firstAid' | 'detach' | 'rampage' | 'rage' | 'reckless' | 'layOnHands' | 'sacredWeapon' | PotionId
   }
 
 type WeaponOption = Option & { kind: 'weapon' }
 
 /** Everything but weapons, spells and these is a Bonus Action. */
-const ACTIONS: Option['kind'][] = ['dash', 'disengage', 'dodge', 'firstAid']
+const ACTIONS: Option['kind'][] = ['dash', 'disengage', 'dodge', 'firstAid', 'detach']
 /** These take no action at all. */
 const FREE: Option['kind'][] = ['actionSurge', 'reckless', 'sacredWeapon']
 
@@ -49,6 +49,9 @@ const HARM: Spell['kind'][] = ['attack', 'rays', 'save', 'missiles', 'spirit', '
 /** Whether an option is an attempt to hurt an enemy, and so needs one. */
 export const isHarm = (o: Option): boolean => o.kind === 'weapon' || (o.kind === 'spell' && HARM.includes(o.spell.kind))
 
+/** Whether an option needs an enemy to use it on. */
+export const isAimed = (o: Option): boolean => isHarm(o) || o.kind === 'detach'
+
 /** Whether an option can be used on a companion. */
 export const isForFriend = (o: Option): boolean =>
   o.kind === 'potion' || o.kind === 'greater' || o.kind === 'firstAid' || o.kind === 'layOnHands'
@@ -60,6 +63,9 @@ const isCare = (o: Option): boolean =>
 
 export type EventKind = 'info' | 'hit' | 'crit' | 'miss' | 'heal' | 'move' | 'down' | 'find'
 
+/** How something was done, for telling what it sounds like. */
+export type Means = 'swing' | 'shot' | 'spell' | 'teleport' | 'fall'
+
 export interface GameEvent {
   id: number
   /** The round, or 0 outside combat. */
@@ -70,6 +76,7 @@ export interface GameEvent {
   text: string
   /** Where a floating word should appear, and what it says. */
   pop?: Point & { text: string }
+  means?: Means
 }
 
 /** What to expect of an option: the chance it works and its average result. */
@@ -109,7 +116,7 @@ interface AttackRoll {
   critOn: number
 }
 
-interface Step {
+export interface Step {
   /** Feet of movement to get here. */
   cost: number
   weight: number
@@ -129,6 +136,9 @@ function howPast(me: Actor, other: Actor): string {
   return b === 0 ? `stepping over ${other.name}` : `pushing past ${other.name}, too big to block`
 }
 
+/** Whether someone can cross a pit without falling in. */
+export const overPits = (a: Actor): boolean => !!(a.character.flies || a.character.leaps)
+
 export abstract class Fight {
   floor!: Floor
   mode: 'explore' | 'combat' | 'dead' | 'won' = 'explore'
@@ -140,6 +150,8 @@ export abstract class Fight {
   potions: Record<PotionId, number> = { potion: 0, greater: 0 }
   events: GameEvent[] = []
   protected nextEvent = 1
+  /** How what's going on is being done. */
+  protected means: Means | undefined
 
   get over(): boolean {
     return this.mode === 'dead' || this.mode === 'won'
@@ -172,6 +184,11 @@ export abstract class Fight {
   protected clingToLife(_a: Actor): void {}
 
   /** Someone has moved. Returns whether something should stop them there. */
+  /** Someone has come to stand somewhere that may give way. Returns whether it did. */
+  protected tread(_me: Actor): boolean {
+    return false
+  }
+
   protected arrive(_me: Actor): boolean {
     return false
   }
@@ -209,11 +226,14 @@ export abstract class Fight {
   protected strikers(me: Actor, from: Point, to: Point): Actor[] {
     if (me.disengaged || me.character.agile || this.mode !== 'combat') return []
     return this.enemiesOf(me).filter((e) =>
-      (e.hero || e.awake) && e.canReact && apart(e, from) <= 1 && apart(e, to) > 1 && clearLine(this.floor, e, from))
+      e.attached !== me.id && (e.hero || e.awake) && e.canReact && apart(e, from) <= 1 && apart(e, to) > 1 && clearLine(this.floor, e, from))
   }
 
-  /** Every square an actor could walk to, with the best way there. Heroes only know what's been seen. */
-  reach(me: Actor, feet: number): Map<number, Step> {
+  /**
+   * Every square an actor could walk to, with the best way there. Heroes only know what's been seen.
+   * `pastAll` also looks beyond whoever is in the way, going past as few of them as possible.
+   */
+  reach(me: Actor, feet: number, pastAll = false): Map<number, Step> {
     const { floor } = this
     const start = at(me.x, me.y)
     const steps = new Map<number, Step>([[start, { cost: 0, weight: 0, from: -1, risky: false }]])
@@ -232,18 +252,19 @@ export abstract class Fight {
       const p = pointOf(here)
       const s = steps.get(here)!
       for (const [dx, dy] of NEIGHBORS) {
-        if (!canStep(floor, p, dx, dy)) continue
+        if (!canStep(floor, p, dx, dy, overPits(me))) continue
         const to = { x: p.x + dx, y: p.y + dy }
         const i = at(to.x, to.y)
         if (done.has(i) || (me.hero && !floor.seen[i])) continue
         const who = taken.get(i)
         const through = who && who !== me ? this.passing(me, who) : null
-        if (through && !through.pass) continue
+        const blocked = !!through && !through.pass
+        if (blocked && !pastAll) continue
         const cost = s.cost + (through?.slow ? 10 : 5)
         if (cost > feet) continue
         const struck = this.strikers(me, p, to).length
         // Prefer the shortest way, then the safest, then the straightest.
-        const weight = s.weight + (cost - s.cost) + struck * 0.5 + (dx && dy ? 0.001 : 0)
+        const weight = s.weight + (cost - s.cost) + struck * 0.5 + (dx && dy ? 0.001 : 0) + (blocked ? 1000 : 0)
         const known = steps.get(i)
         if (known && known.weight <= weight) continue
         steps.set(i, { cost, weight, from: here, risky: s.risky || struck > 0 })
@@ -285,14 +306,30 @@ export abstract class Fight {
   /** Move the current actor in combat, or lead the party outside it. Returns whether it got there. */
   move(to: Point): boolean {
     const me = this.actor
+    const there = this.walk(me, to)
+    this.drag(me)
+    return there
+  }
+
+  /** Whatever is holding on to someone goes where they go. */
+  protected drag(host: Actor): void {
+    for (const a of this.everyone) {
+      const free = a.attached === host.id && apart(a, host) > 1 && this.nearestFree(host)
+      if (free) this.place(a, free)
+    }
+  }
+
+  private walk(me: Actor, to: Point): boolean {
     me.struck = null
     const goal = at(to.x, to.y)
     if (this.mode === 'combat' && me.jaunting) {
       if (!this.moves.has(goal)) throw new Error('Can’t teleport there')
       me.jaunting = false
+      this.means = 'teleport'
       this.log('move', `${me.name} teleports ${apart(me, to) * 5} ft`, undefined, me)
       this.place(me, to)
       this.arrive(me)
+      this.means = undefined
       return true
     }
     const steps = this.reach(me, this.mode === 'combat' ? me.movement : Infinity)
@@ -337,7 +374,9 @@ export abstract class Fight {
       const through = others.length > 0
       for (const other of others) if (other.hero !== me.hero) past.push(howPast(me, other))
       const fighting = this.mode
-      if (this.arrive(me) && !through) {
+      const stopped = this.arrive(me)
+      // The floor may have opened, and put them somewhere else.
+      if ((stopped && !through) || !this.at(me, next)) {
         if (fighting === 'combat') done()
         return this.at(me, to)
       }
@@ -356,7 +395,7 @@ export abstract class Fight {
 
   /** Nobody may stop in someone else's space. */
   protected stepAside(me: Actor): void {
-    if (this.occupantsAt(me).length < 2) return
+    if (this.occupantsAt(me).length < 2 && (me.character.flies || !isHole(this.floor, me))) return
     const free = this.nearestFree(me)
     if (free) this.place(me, free)
   }
@@ -365,7 +404,7 @@ export abstract class Fight {
     const seen = new Set([at(p.x, p.y)])
     const queue: Point[] = [p]
     for (const q of queue) {
-      if (!this.occupant(q.x, q.y)) return q
+      if (!this.occupant(q.x, q.y) && !isHole(this.floor, q)) return q
       for (const [dx, dy] of NEIGHBORS) {
         const n = { x: q.x + dx, y: q.y + dy }
         if (seen.has(at(n.x, n.y)) || !canStep(this.floor, q, dx, dy)) continue
@@ -395,6 +434,7 @@ export abstract class Fight {
   }
 
   protected startTurn(): void {
+    this.means = undefined
     const me = this.actor
     me.refresh()
     // What this one's blows did lasts until now.
@@ -408,10 +448,21 @@ export abstract class Fight {
     // These are limits per turn, anyone's turn.
     for (const a of this.everyone) a.sneakUsed = a.savageUsed = a.slotSpentThisTurn = a.cleaveUsed = a.resisted = false
     if (me.hp === 0) return this.clingToLife(me)
+    for (const [what, least] of Object.entries(me.character.recharge ?? {})) {
+      const store = me.carried.has(what) ? me.carried : me.uses
+      if (store.get(what) === 0 && die(6) >= least) store.set(what, 1)
+    }
+    if (me.attached !== null && !this.drain(me)) return
     const hero = me.wards.get('heroism')
     if (hero !== undefined) me.tempHp = Math.max(me.tempHp, this.byId(hero).spellMod)
     if (me.burning && !this.burn(me)) return
     this.getUp(me)
+  }
+
+  /** The start of a turn spent holding on to someone. Returns whether the turn goes on. */
+  private drain(me: Actor): boolean {
+    this.damage(me, this.byId(me.attached!), [{ amount: roll(DRAIN), type: 'necrotic' }], `${me.name} drains ${this.byId(me.attached!).name}`)
+    return me.hp > 0 && this.mode === 'combat' && this.actor === me
   }
 
   /** The start of a turn on fire. Returns whether the turn goes on. */
@@ -501,6 +552,7 @@ export abstract class Fight {
       if (c.className === 'Paladin' && me.left('channel') > 0 && me.sacred == null) out.push({ kind: 'sacredWeapon' })
       out.push({ kind: 'dash' }, { kind: 'disengage' }, { kind: 'dodge' })
       if (friend instanceof Hero && friend !== me && friend.hp === 0 && !friend.stable && this.within(me, friend, 5)) out.push({ kind: 'firstAid' })
+      if (foe && foe.attached !== null && apart(me, foe) <= 1) out.push({ kind: 'detach' })
     } else if (me.left('actionSurge') > 0) out.push({ kind: 'actionSurge' })
     if (foe && me.lightAttack && !c.offHandFull) {
       for (const weapon of c.weapons) {
@@ -521,6 +573,8 @@ export abstract class Fight {
       if (me.left('rush') > 0) out.push({ kind: 'adrenalineRush' })
       if (me.hasBoon('cloud')) out.push({ kind: 'jaunt' })
       if (c.cunningAction) out.push({ kind: 'cunningDash' })
+      if (c.aggressive && foe) out.push({ kind: 'aggressive' })
+      if (me.bloodlust && me.left('rampage') > 0) out.push({ kind: 'rampage' })
       if (c.cunningAction || c.nimbleEscape) out.push({ kind: 'cunningDisengage' })
       if (c.steadyAim && me.moved === 0 && !me.actionUsed) out.push({ kind: 'steadyAim' })
     }
@@ -528,7 +582,8 @@ export abstract class Fight {
   }
 
   protected weaponUses(me: Actor, foe: Actor, weapon: Weapon, offhand: boolean): WeaponOption[] {
-    if (me.held(weapon) < 1) return []
+    // Holding on takes its mouth, and acid can eat a weapon away.
+    if (me.held(weapon) < 1 || me.attached !== null || me.blunt(weapon) >= RUINED) return []
     const feet = apart(me, foe) * 5
     if (weapon.melee && feet <= 5) return [{ kind: 'weapon', weapon, thrown: false, offhand }]
     if (weapon.range && feet <= weapon.range[1]) return [{ kind: 'weapon', weapon, thrown: !!weapon.thrown, offhand }]
@@ -637,7 +692,7 @@ export abstract class Fight {
   protected weaponRoll(me: Actor, foe: Actor, o: WeaponOption): AttackRoll {
     const ranged = o.thrown || !o.weapon.melee
     return {
-      name: o.weapon.name, bonus: me.mod(o.weapon.ability) + PROFICIENCY + (o.weapon.bonus ?? 0) + this.sacredBonus(me, o),
+      name: o.weapon.name, bonus: me.mod(o.weapon.ability) + PROFICIENCY + (o.weapon.bonus ?? 0) - me.blunt(o.weapon) + this.sacredBonus(me, o),
       ...this.edgeFor(me, foe, ranged, apart(me, foe) * 5, o.weapon), cover: ranged ? this.coverFor(me, foe) : 0,
       critOn: me.character.critOn ?? 20,
     }
@@ -825,7 +880,7 @@ export abstract class Fight {
   }
 
   protected log(kind: EventKind, text: string, pop?: GameEvent['pop'], who?: Actor): void {
-    this.events.push({ id: this.nextEvent++, round: this.round, hero: who?.hero ?? true, kind, text, pop })
+    this.events.push({ id: this.nextEvent++, round: this.round, hero: who?.hero ?? true, kind, text, pop, means: this.means })
     if (this.events.length > MAX_EVENTS) this.events.shift()
   }
 
@@ -837,6 +892,7 @@ export abstract class Fight {
   perform(o: Option, foe: Actor | null = null, friend: Actor = this.actor): void {
     if (!this.options(foe, friend).some((x) => sameOption(x, o))) throw new Error(`Not possible now: ${optionName(o)}`)
     const me = this.actor
+    this.means = undefined
     if (o.kind !== 'spell' || o.spell.kind !== 'smite') me.struck = null
     if (!FREE.includes(o.kind)) {
       if (isBonus(o)) me.bonusUsed = true
@@ -845,7 +901,7 @@ export abstract class Fight {
     switch (o.kind) {
       case 'weapon':
         me.lightAttack = o.weapon.light && !o.offhand ? { id: o.weapon.id, thrown: o.thrown } : null
-        for (let i = 0; i < (me.character.attacks ?? 1) && foe!.hp > 0 && me.hp > 0; i++) this.weaponAttack(me, foe!, o)
+        for (let i = 0; i < attacksWith(me, o.weapon) && foe!.hp > 0 && me.hp > 0; i++) this.weaponAttack(me, foe!, o)
         break
       case 'spell':
         this.cast(me, foe, o.spell, friend)
@@ -855,6 +911,21 @@ export abstract class Fight {
         me.dashes++
         this.log('info', `${me.name} takes the Dash action`, undefined, me)
         this.getUp(me)
+        break
+      case 'aggressive':
+        me.dashes++
+        this.log('info', `${me.name} charges, by its Aggressive trait`, undefined, me)
+        this.getUp(me)
+        break
+      case 'rampage':
+        me.spend('rampage')
+        me.actionUsed = false
+        me.moved = me.speed * (1 + me.dashes) - Math.floor(me.speed / 2)
+        this.log('info', `${me.name} goes on a Rampage`, undefined, me)
+        break
+      case 'detach':
+        this.log('info', `${me.name} pulls ${foe!.name} off ${this.byId(foe!.attached!).name}`, undefined, me)
+        foe!.attached = null
         break
       case 'disengage':
       case 'cunningDisengage':
@@ -932,6 +1003,7 @@ export abstract class Fight {
 
   protected weaponAttack(me: Actor, foe: Actor, o: WeaponOption, cleaving = false): void {
     const { weapon } = o
+    this.means = o.thrown || !weapon.melee ? 'shot' : 'swing'
     const r = this.weaponRoll(me, foe, o)
     const mod = me.mod(weapon.ability)
     const sneak = this.sneaks(me, foe, weapon, r.edge)
@@ -973,6 +1045,12 @@ export abstract class Fight {
       ? this.enemiesOf(me).find((e) => e !== foe && e.awake && apart(e, foe) <= 1 && apart(e, me) <= 1 && clearLine(this.floor, me, e))
       : undefined
     const hurt = this.strike(me, foe, parts, how, result.crit)
+    const key = weapon.stock ?? weapon.id
+    if (hurt && foe.character.corrosive && weapon.melee && !o.thrown && me instanceof Hero && !me.magic[key]) {
+      me.blunted.set(key, me.blunt(weapon) + 1)
+      this.log('info', `Acid ${me.blunt(weapon) >= RUINED ? 'destroys' : 'eats into'} ${me.name}’s ${weapon.name}${me.blunt(weapon) >= RUINED ? '' : `: ${signed(-me.blunt(weapon))} to hit`}`, undefined, foe)
+    }
+    if (weapon.rider === 'corrode' && foe.hp > 0) this.corrode(foe)
     if (foe.hp > 0 && me.hp > 0) this.afterHit(me, foe, weapon, hurt, mod)
     if (beside && beside.hp > 0 && me.hp > 0 && !this.over) {
       me.cleaveUsed = true
@@ -980,8 +1058,15 @@ export abstract class Fight {
     }
   }
 
+  /** Acid gets at someone's armor. */
+  protected corrode(_foe: Actor): void {}
+
   protected afterHit(me: Actor, foe: Actor, weapon: Weapon, hurt: boolean, mod: number): void {
-    if (weapon.rider === 'prone' && !foe.prone && foe.character.size <= 2) this.knockDown(me, foe, '')
+    if (weapon.rider === 'prone' && !foe.prone && !foe.character.steady && foe.character.size <= 2) this.knockDown(me, foe, '')
+    if (weapon.rider === 'attach') {
+      me.attached = foe.id
+      this.log('info', `${me.name} holds on to ${foe.name}`, undefined, me)
+    }
     if (weapon.rider === 'poison' && !foe.character.immune?.includes('poison')) {
       foe.poisonedBy.add(me.id)
       this.log('info', `${foe.name} is Poisoned`, undefined, me)
@@ -990,7 +1075,7 @@ export abstract class Fight {
     if (weapon.mastery === 'Slow' && hurt) foe.slows.set('mastery', me.id)
     if (weapon.mastery === 'Vex' && hurt) this.expose(me, foe, false)
     if (weapon.mastery === 'Push') this.push(me, foe, 2)
-    if (weapon.mastery === 'Topple' && !foe.prone) {
+    if (weapon.mastery === 'Topple' && !foe.prone && !foe.character.steady) {
       const dc = 8 + mod + PROFICIENCY
       const save = this.savingThrow(foe, 'con', foe.saveBonus('con'))
       if (save.total < dc) this.knockDown(me, foe, ` (${save.text} vs DC ${dc})`)
@@ -1008,7 +1093,7 @@ export abstract class Fight {
       if (!fire) foe.slows.set('frost', me.id)
     }
     const hurt = this.damage(me, foe, parts, how + boon, crit)
-    if (hurt && foe.hp > 0 && !foe.prone && me.hasBoon('hill')) {
+    if (hurt && foe.hp > 0 && !foe.prone && !foe.character.steady && me.hasBoon('hill')) {
       me.spend('giant')
       this.knockDown(me, foe, ' with Hill’s Tumble')
     }
@@ -1081,6 +1166,7 @@ export abstract class Fight {
 
   protected cast(me: Actor, foe: Actor | null, spell: Spell, friend: Actor): void {
     const again = spell.kind === 'spirit' && me.concentration === spell.id
+    this.means = 'spell'
     const rolled = spell.dice ? this.spellDice(me, spell) : null
     const healing = spell.kind === 'heal' ? this.healing(me, spell) : null
     const helped = spell.kind === 'aid' || spell.kind === 'concentration' ? this.helped(me, spell, friend) : []
@@ -1239,8 +1325,11 @@ export abstract class Fight {
       moved++
     }
     if (moved) {
+      foe.attached = null
+      this.drag(foe)
       this.log('move', `${foe.name} is pushed ${moved * 5} ft`, undefined, me)
       this.look()
+      this.tread(foe)
     }
   }
 
@@ -1277,6 +1366,7 @@ export abstract class Fight {
     const absorbed = Math.min(foe.tempHp, amount)
     foe.tempHp -= absorbed
     const wasDown = foe.hp === 0
+    if (amount > 0 && !wasDown && foe.hp <= foe.maxHp / 2 && this.actor === me) me.bloodlust = true
     const past = amount - absorbed - foe.hp
     foe.hp = Math.max(0, foe.hp - (amount - absorbed))
     if (amount > 0) foe.turned = 0
@@ -1289,6 +1379,7 @@ export abstract class Fight {
     if (foe.hp === 0 && this.staysUp(foe, dealt, amount, past, crit)) foe.hp = 1
     if (foe.hp === 0) {
       foe.calm()
+      for (const a of this.everyone) if (a.attached === foe.id) a.attached = null
       this.down(foe, me, past >= foe.maxHp)
       return true
     }
@@ -1335,6 +1426,14 @@ export const listed = (names: string[]): string =>
 export const nameList = (who: Actor[]): string => listed(who.map((a) => a.name))
 
 const diceOf = (o: WeaponOption): Dice => (o.thrown && o.weapon.thrownDice) || o.weapon.dice
+
+/** What something holding on drains each turn. */
+const DRAIN: Dice = [2, 4]
+/** How far acid can eat into a weapon before it falls apart. */
+const RUINED = 5
+
+/** How often an Attack action strikes with a weapon. What has to recharge can only be used once. */
+export const attacksWith = (me: Actor, weapon: Weapon): number => (me.character.recharge?.[weapon.id] ? 1 : me.character.attacks ?? 1)
 
 /** What a Rage adds to damage, and what it shrugs off. */
 const RAGE_DAMAGE = 2
@@ -1386,7 +1485,7 @@ const NAMES: Record<Exclude<Option['kind'], 'weapon' | 'spell'>, string> = {
   dash: 'Dash', disengage: 'Disengage', dodge: 'Dodge', secondWind: 'Second Wind', adrenalineRush: 'Adrenaline Rush',
   jaunt: 'Cloud’s Jaunt', cunningDash: 'Dash', cunningDisengage: 'Disengage', steadyAim: 'Steady Aim',
   actionSurge: 'Action Surge', rage: 'Rage', reckless: 'Reckless Attack', layOnHands: 'Lay on Hands', sacredWeapon: 'Sacred Weapon',
-  firstAid: 'First aid', potion: POTIONS.potion.name, greater: POTIONS.greater.name,
+  aggressive: 'Aggressive', rampage: 'Rampage', detach: 'Pull it off', firstAid: 'First aid', potion: POTIONS.potion.name, greater: POTIONS.greater.name,
 }
 
 export function optionName(o: Option): string {

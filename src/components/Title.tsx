@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { download, newId, readFile } from '../app/builds'
 import type { Session } from '../app/session'
 import { type Build, PRESETS, makeCharacter } from '../engine/build'
-import { FLOORS } from '../engine/floor'
+import { ADVENTURES } from '../engine/adventures'
 import { MAX_PARTY } from '../engine/game'
 import Creator from './Creator'
 import Icon from './Icon'
@@ -61,13 +61,22 @@ export default function Title({ session }: { session: Session }) {
   return (
     <>
       <p className="intro">
-        Choose a hero to go down alone, or up to four to go together: the dungeon holds more for a bigger party. Ogres rule
-        floor {FLOORS}. Every descent is different, and death is final.
+        Choose a hero to go down alone, or up to four to go together: there’s more waiting for a bigger party.
+        Death is final.
       </p>
       <ul className="cards">
         {Object.values(PRESETS).map((b) => card(b, false))}
         {session.builds.map((b) => card(b, true))}
       </ul>
+      <fieldset className="places">
+        <legend>Where to?</legend>
+        {Object.values(ADVENTURES).map((a) => (
+          <label key={a.id} className={`panel ${session.place === a.id ? 'chosen' : ''}`}>
+            <input type="radio" name="place" checked={session.place === a.id} onChange={() => session.goPlace(a.id)} />
+            <span><strong>{a.name}</strong><small>{a.about}</small></span>
+          </label>
+        ))}
+      </fieldset>
       <div className="setting-out">
         <button className="primary" disabled={!session.party.length} onClick={() => session.start()}>Enter the dungeon</button>
         <span className="muted">
@@ -92,7 +101,7 @@ export default function Title({ session }: { session: Session }) {
           <ul>
             {session.past.map((p, i) => (
               <li key={i}>
-                <strong>{p.name}</strong>, level {p.level}{p.className && ` ${p.className}`}: {p.killer ? `killed on floor ${p.depth} by ${/^[AEIOU]/.test(p.killer) ? 'an' : 'a'} ${p.killer}` : 'won and came home'}, with {p.gold} GP
+                <strong>{p.name}</strong>, level {p.level}{p.className && ` ${p.className}`}: {p.killer ? `killed on floor ${p.depth} by ${/^[AEIOU]/.test(p.killer) ? 'an' : 'a'} ${p.killer}` : 'won and came home'}, with {p.gold} GP{p.place && p.place !== 'floors' && ADVENTURES[p.place] && `, in ${ADVENTURES[p.place].name}`}
               </li>
             ))}
           </ul>

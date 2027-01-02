@@ -34,6 +34,8 @@ export interface PastRun {
   gold: number
   /** What killed them, or empty if they won. */
   killer: string
+  /** Where they went, by its id in adventures.ts. Older ones lack it. */
+  place?: string
 }
 
 export function loadPast(): PastRun[] {

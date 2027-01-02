@@ -1,5 +1,5 @@
-/** Monsters from SRD 5.2.1. Tactics are in ai.ts, and where they live is in floor.ts. */
-import type { Ability, Character, Weapon } from './characters'
+/** Monsters from SRD 5.2.1, an Orc from SRD 5.1 brought up to date, and a beetle made up for the Olde Island Fortress. Tactics are in ai.ts, and where they live is in floor.ts. */
+import type { Ability, Character, Spell, Weapon } from './characters'
 import type { Dice } from './dice'
 
 export interface MonsterKind {
@@ -36,6 +36,12 @@ const bow = (id: string, name: string, dice: Dice, more: Partial<Weapon> = {}): 
 const daggers = melee('dagger', 'Dagger', [1, 4], 'piercing', 'dex', { thrown: true, range: [20, 60], count: 3 })
 const keen: Weapon['extra'] = { dice: [1, 4], type: 'slashing', onEdge: true }
 
+/** What a beetle sprays. Made up, on the pattern of an Ankheg's Acid Spray. */
+const spray: Spell = {
+  id: 'spray', name: 'Acid Spray', level: 0, time: 'action', range: 10, kind: 'save', area: { shape: 'cone', size: 2 },
+  dice: [2, 6], type: 'acid', save: 'dex', half: true, ability: 'con', pool: 'spray',
+}
+
 const undead = { undead: true, immune: ['poison'] }
 
 const LIST: MonsterKind[] = [
@@ -54,6 +60,18 @@ const LIST: MonsterKind[] = [
   {
     id: 'centipede', name: 'Giant Centipede', letter: 'c', xp: 50, perception: 8,
     stats: stats('Giant Centipede', 1, 14, 9, 30, [5, 14, 12, 1, 7, 3], [melee('bite', 'Bite', [1, 4], 'piercing', 'dex', { rider: 'poison' })]),
+  },
+  {
+    id: 'stirge', name: 'Stirge', letter: 't', xp: 25, perception: 9,
+    stats: stats('Stirge', 0, 13, 5, 40, [4, 16, 11, 2, 8, 6], [melee('proboscis', 'Proboscis', [1, 6], 'piercing', 'dex', { rider: 'attach' })], { flies: true }),
+  },
+  {
+    id: 'snake', name: 'Venomous Snake', letter: 'v', xp: 25, perception: 10,
+    stats: stats('Venomous Snake', 0, 12, 5, 30, [2, 15, 11, 1, 10, 3], [melee('bite', 'Bite', [1, 4], 'piercing', 'dex', { extra: { dice: [1, 6], type: 'poison' } })], { stealth: 2 }),
+  },
+  {
+    id: 'spider', name: 'Giant Wolf Spider', letter: 'p', xp: 50, perception: 13,
+    stats: stats('Giant Wolf Spider', 2, 13, 11, 40, [12, 16, 13, 3, 12, 4], [melee('bite', 'Bite', [1, 4], 'piercing', 'dex', { extra: { dice: [2, 4], type: 'poison' } })], { stealth: 7 }),
   },
   {
     id: 'goblin', name: 'Goblin Warrior', letter: 'G', xp: 50, perception: 9, gold: [2, 6], shooter: true,
@@ -77,7 +95,7 @@ const LIST: MonsterKind[] = [
   {
     id: 'wolf', name: 'Wolf', letter: 'w', xp: 50, perception: 15,
     stats: stats('Wolf', 2, 12, 11, 40, [14, 15, 12, 3, 12, 6], [melee('bite', 'Bite', [1, 6], 'piercing', 'dex', { rider: 'prone' })], {
-      packTactics: true,
+      packTactics: true, leaps: true,
     }),
   },
   {
@@ -86,6 +104,44 @@ const LIST: MonsterKind[] = [
       melee('longsword', 'Longsword', [2, 10], 'slashing', 'str'),
       bow('longbow', 'Longbow', [1, 8], { range: [150, 600], extra: { dice: [3, 4], type: 'poison' } }),
     ], { packTactics: true }),
+  },
+  {
+    id: 'wasp', name: 'Giant Wasp', letter: 'y', xp: 100, perception: 10,
+    stats: stats('Giant Wasp', 2, 13, 22, 50, [10, 14, 10, 1, 10, 3], [melee('sting', 'Sting', [1, 6], 'piercing', 'dex', { extra: { dice: [2, 4], type: 'poison' } })], { agile: true, flies: true }),
+  },
+  {
+    id: 'ape', name: 'Ape', letter: 'a', xp: 100, perception: 13,
+    stats: stats('Ape', 2, 12, 19, 30, [16, 14, 14, 6, 12, 7], [
+      melee('fist', 'Fist', [1, 4], 'bludgeoning', 'str'),
+      { id: 'rock', name: 'Rock', dice: [2, 6], type: 'bludgeoning', ability: 'str', melee: false, thrown: true, range: [25, 50], count: 1 },
+    ], { attacks: 2, recharge: { rock: 6 } }),
+  },
+  {
+    id: 'ooze', name: 'Gray Ooze', letter: 'j', xp: 100, perception: 8,
+    stats: stats('Gray Ooze', 2, 9, 22, 10, [12, 6, 16, 1, 6, 2], [melee('pseudopod', 'Pseudopod', [2, 8], 'acid', 'str', { rider: 'corrode' })], {
+      resist: ['acid', 'cold', 'fire'], steady: true, corrosive: true, stealth: 2,
+    }),
+  },
+  {
+    // Not in any SRD: the original has 2 Hit Dice, and sprays anyone in a 10-foot cone.
+    id: 'beetle', name: 'Giant Bombardier Beetle', letter: 'b', xp: 100, perception: 8,
+    stats: stats('Giant Bombardier Beetle', 2, 14, 13, 30, [13, 10, 14, 1, 7, 3], [melee('bite', 'Bite', [1, 6], 'piercing', 'str')], {
+      spells: [spray], pools: { spray: 1 }, recharge: { spray: 5 },
+    }),
+  },
+  {
+    id: 'gnoll', name: 'Gnoll Warrior', letter: 'n', xp: 100, perception: 10, gold: [3, 6],
+    stats: stats('Gnoll Warrior', 2, 15, 27, 30, [14, 12, 11, 6, 10, 7], [
+      melee('rend', 'Rend', [1, 6], 'piercing', 'str'), bow('bone-bow', 'Bone Bow', [1, 10], { range: [150, 600] }),
+    ], { rampage: true, pools: { rampage: 1 } }),
+  },
+  {
+    // In SRD 5.1 only. Its kin all gained a Hit Die in 5.2.1 and otherwise changed little, so this one has 3 rather than 2.
+    id: 'orc', name: 'Orc', letter: 'o', xp: 100, perception: 10, gold: [3, 6],
+    stats: stats('Orc', 2, 13, 22, 30, [16, 12, 16, 7, 11, 10], [
+      melee('greataxe', 'Greataxe', [1, 12], 'slashing', 'str'),
+      melee('javelin', 'Javelin', [1, 6], 'piercing', 'str', { thrown: true, range: [30, 120], count: 3 }),
+    ], { aggressive: true }),
   },
   {
     id: 'ghoul', name: 'Ghoul', letter: 'u', xp: 200, perception: 10, gold: [3, 6],
