@@ -67,7 +67,8 @@ the duel app no later than this one, or the duel app will drop characters that h
 - Someone who falls to 0 Hit Points from a trap outside a fight comes round with 1, if there's a friend to help.
 - The dungeon is lit and everyone sees 60 feet. Large creatures take up one square.
 - Hiding isn't an action: everyone rolls Stealth when the party first sees monsters, and the lowest counts.
-- Your area spells don't hurt you, but they do hurt companions. They are centered on a target.
+- Your area spells don't hurt you, but they do hurt companions. A burst is centered on a target; a cone or a cube is turned
+  to catch the target, then as few companions as it can, then as many enemies.
   All of a spell's missiles or rays go at one target.
 - Spells that need Concentration end with the fight, and thrown weapons are gathered after it.
 - Aid and Bless go to whoever you pick and then whoever is nearest, and Divine Spark can heal the Cleric who uses it.

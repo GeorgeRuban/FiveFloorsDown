@@ -216,14 +216,14 @@ describe('fighting', () => {
   test('area spells catch everyone in the way', () => {
     const { game, me, foes } = room(Wizard, ['.g...', '@gg.g', '.....'])
     const cone = me.character.spells.find((s) => s.id === 'burning-hands')!
-    expect(game.caught(me, foes[1], cone).map((m) => m.id)).toEqual([101, 102])
+    expect(game.caught(me, foes[1], cone).map((m) => m.id)).toEqual([100, 101, 102])
     const cube = me.character.spells.find((s) => s.id === 'thunderwave')!
     expect(game.caught(me, foes[1], cube).map((m) => m.id)).toEqual([100, 101, 102])
-    rolls([6, 6], [6, 6], [6, 6], [2, 20], [19, 20])
+    rolls([6, 6], [6, 6], [6, 6], [2, 20], [2, 20], [19, 20])
     use(game, foes[1], 'burning-hands')
     expect(foes[1].hp).toBe(0)
     expect(foes[2].hp).toBe(0)
-    expect(foes[0].hp).toBe(7)
+    expect(foes[0].hp).toBe(0)
     expect(me.slots[0]).toBe(1)
   })
 
@@ -664,13 +664,36 @@ describe('a party', () => {
   })
 
   test('area spells catch friends too', () => {
-    const { game, foes } = room([mage, Fighter], ['..2', '@g.', '...'])
+    const { game, foes } = room([mage, Fighter], ['...', '@g2', '...'])
     const o = find(game, foes[0], 'burning-hands')
     expect(game.preview(o, foes[0])).toMatchObject({ targets: 1, friends: 1 })
     rolls([1, 6], [1, 6], [1, 6], [1, 20], [1, 20])
     game.perform(o, foes[0])
     expect(game.party[1].hp).toBe(12 - 3)
     expect(foes[0].hp).toBe(7 - 3)
+  })
+
+  test('shots and spells say what they look like', () => {
+    const flash = (b: Build, id: string, rows: string[], roll: number) => {
+      const { game, foes } = room(b, rows)
+      foes[0].character.ac = roll > 10 ? 0 : 30
+      setRandomSource(() => (roll - 0.5) / 20)
+      game.perform(find(game, foes[0], id), foes[0])
+      return game.events.find((e) => e.flash && e.hero)?.flash
+    }
+    expect(flash({ ...Rogue }, 'shortbow', ['@...o'], 15)).toMatchObject({ kind: 'shot', hit: true, from: { x: 1 }, to: { x: 5 } })
+    expect(flash({ ...Rogue }, 'shortbow', ['@...o'], 2)).toMatchObject({ kind: 'shot', hit: false })
+    expect(flash({ ...Wizard, spells: ['ray-of-frost'] }, 'ray-of-frost', ['@...o'], 15)).toMatchObject({ kind: 'ray', type: 'cold' })
+    expect(flash(Wizard, 'burning-hands', ['@.o'], 15)).toMatchObject({ kind: 'cone', type: 'fire', size: 3, angle: 0 })
+    expect(flash(Fighter, 'greatsword', ['@o'], 15)).toBeUndefined()
+  })
+
+  test('a cone is turned to spare friends and catch more enemies', () => {
+    // A Fighter beside one ape, and another ape a little way off.
+    const { game, foes } = room([mage, Fighter], ['2a.a', '....', '..@.'])
+    for (const ape of foes) {
+      for (const id of ['burning-hands', 'thunderwave']) expect(game.preview(find(game, ape, id), ape)).toMatchObject({ targets: 2, friends: 0 })
+    }
   })
 
   test('Shatter catches whoever is within 10 feet of its target, on either side', () => {

@@ -66,6 +66,15 @@ export type EventKind = 'info' | 'hit' | 'crit' | 'miss' | 'heal' | 'move' | 'do
 /** How something was done, for telling what it sounds like. */
 export type Means = 'swing' | 'shot' | 'spell' | 'teleport' | 'fall'
 
+/** What an attack or a spell looks like, and its type of damage. Angles are in radians, and sizes in squares. */
+export type Flash = { type: string; from: Point } & (
+  | { kind: 'shot'; to: Point; hit: boolean; count?: number }
+  | { kind: 'ray'; to: Point; hit: boolean }
+  | { kind: 'cone'; angle: number; size: number }
+  | { kind: 'cube'; angle: number; size: number }
+  | { kind: 'burst'; size: number }
+)
+
 export interface GameEvent {
   id: number
   /** The round, or 0 outside combat. */
@@ -77,6 +86,7 @@ export interface GameEvent {
   /** Where a floating word should appear, and what it says. */
   pop?: Point & { text: string }
   means?: Means
+  flash?: Flash
 }
 
 /** What to expect of an option: the chance it works and its average result. */
@@ -136,6 +146,9 @@ function howPast(me: Actor, other: Actor): string {
   return b === 0 ? `stepping over ${other.name}` : `pushing past ${other.name}, too big to block`
 }
 
+/** How far to turn a cone or a cube from straight at its target, in radians: the least first, and up to a quarter turn. */
+const TURNS = [0, ...Array.from({ length: 30 }, (_, i) => ((i + 1) * Math.PI) / 60).flatMap((a) => [a, -a])]
+
 /** Whether someone can cross a pit without falling in. */
 export const overPits = (a: Actor): boolean => !!(a.character.flies || a.character.leaps)
 
@@ -152,6 +165,8 @@ export abstract class Fight {
   protected nextEvent = 1
   /** How what's going on is being done. */
   protected means: Means | undefined
+  /** What to show with the next thing that's logged. */
+  protected flash: Flash | undefined
 
   get over(): boolean {
     return this.mode === 'dead' || this.mode === 'won'
@@ -637,23 +652,45 @@ export abstract class Fight {
     return this.enemiesOf(me).filter((m) => m.character.undead && m.awake && m.turned === 0 && apart(me, m) * 5 <= spell.range && canSee(this.floor, me, m))
   }
 
-  /** Everyone an area spell aimed at a target would catch, friends too. The caster places it to spare themself. */
+  /**
+   * Everyone an area spell aimed at a target would catch, friends too. The caster places it to spare themself, and turns
+   * a cone or a cube so as to catch the fewest friends and then the most enemies, and always the target.
+   */
   caught(me: Actor, foe: Actor, spell: Spell): Actor[] {
-    if (!spell.area) return [foe]
+    return this.placed(me, foe, spell).hit
+  }
+
+  /** Who that is, and which way a cone or a cube faces. */
+  private placed(me: Actor, foe: Actor, spell: Spell): { hit: Actor[]; angle: number } {
+    const straight = Math.atan2(foe.y - me.y, foe.x - me.x)
+    if (!spell.area) return { hit: [foe], angle: straight }
     const { shape, size } = spell.area
-    const [dx, dy] = [foe.x - me.x, foe.y - me.y]
-    const len = Math.hypot(dx, dy)
     // Friends come first, since the fight is over once the last enemy dies.
-    return [...this.sideOf(me).filter((a) => a !== me), ...this.enemiesOf(me)].filter((m) => {
-      if (m === foe) return true
-      if (shape === 'burst') return Math.hypot(m.x - foe.x, m.y - foe.y) < size + 0.5 && clearLine(this.floor, foe, m)
-      const [mx, my] = [m.x - me.x, m.y - me.y]
-      const along = (mx * dx + my * dy) / len
-      const aside = Math.abs(mx * dy - my * dx) / len
-      // A cone is as wide as it is long; a cube has its face to the caster.
-      const inShape = shape === 'cone' ? apart(me, m) <= size && along > 0 && aside <= along / 2 + 0.3 : along > 0 && along <= size + 0.3 && aside <= size / 2
-      return inShape && canSee(this.floor, me, m)
-    })
+    const friends = this.sideOf(me).filter((a) => a !== me)
+    const all = [...friends, ...this.enemiesOf(me)]
+    if (shape === 'burst') return { hit: all.filter((m) => m === foe || (Math.hypot(m.x - foe.x, m.y - foe.y) < size + 0.5 && clearLine(this.floor, foe, m))), angle: straight }
+    const near = all.filter((m) => m === foe || (apart(me, m) <= size && canSee(this.floor, me, m)))
+    let best = { hit: [] as Actor[], angle: straight }
+    let bestScore = -Infinity
+    for (const turn of near.length > 1 ? TURNS : [0]) {
+      const [dx, dy] = [Math.cos(straight + turn), Math.sin(straight + turn)]
+      const covers = (m: Actor, spare = 0) => {
+        const [mx, my] = [m.x - me.x, m.y - me.y]
+        const along = mx * dx + my * dy
+        const aside = Math.abs(mx * dy - my * dx)
+        // Squares that are partly covered count, but not toward turning it to catch an enemy.
+        const slack = turn && m.hero !== me.hero ? 0.05 : 0.3 + spare
+        // A cone is as wide as it is long; a cube has its face to the caster.
+        return along > 0 && (shape === 'cone' ? aside <= along / 2 + slack : along <= size + slack && aside <= size / 2 + spare)
+      }
+      if (turn && !covers(foe)) continue
+      const hit = near.filter((m) => m === foe || covers(m))
+      // Better to miss friends by a clear margin than by a hair.
+      const grazed = friends.filter((m) => near.includes(m) && !hit.includes(m) && covers(m, 0.4)).length
+      const score = hit.length - 100 * hit.filter((m) => m.hero === me.hero).length - 0.5 * grazed
+      if (score > bestScore) [best, bestScore] = [{ hit, angle: straight + turn }, score]
+    }
+    return best
   }
 
   // ---- odds ----
@@ -880,7 +917,8 @@ export abstract class Fight {
   }
 
   protected log(kind: EventKind, text: string, pop?: GameEvent['pop'], who?: Actor): void {
-    this.events.push({ id: this.nextEvent++, round: this.round, hero: who?.hero ?? true, kind, text, pop, means: this.means })
+    this.events.push({ id: this.nextEvent++, round: this.round, hero: who?.hero ?? true, kind, text, pop, means: this.means, flash: this.flash })
+    this.flash = undefined
     if (this.events.length > MAX_EVENTS) this.events.shift()
   }
 
@@ -1012,6 +1050,7 @@ export abstract class Fight {
     if (me.sacred === '' && weapon.melee && !o.thrown) me.sacred = weapon.id
     if (o.thrown) me.carried.set(weapon.stock ?? weapon.id, me.held(weapon) - 1)
     const result = this.attackRoll(me, foe, r)
+    if (this.means === 'shot') this.flash = { kind: 'shot', from: this.spot(me), to: this.spot(foe), hit: result.hit, type }
     if (!result.hit) {
       this.log('miss', `${me.name} misses ${foe.name} with ${weapon.name} (${result.text})`, { ...this.spot(foe), text: 'Miss' }, me)
       if (weapon.mastery === 'Graze' && mod > 0) this.damage(me, foe, [{ amount: mod, type }], `${weapon.name} grazes ${foe.name}`)
@@ -1246,6 +1285,7 @@ export abstract class Fight {
         const darts = 3 + (rolled!.slot > 1 ? spell.up! : 0)
         me.hidden = false
         if (foe!.canShield) this.castShield(foe!)
+        this.flash = { kind: 'shot', from: this.spot(me), to: this.spot(foe!), hit: true, count: darts, type: spell.type! }
         if (foe!.shieldUp) {
           this.log('miss', `${me.name}’s ${spell.name} breaks on ${foe!.name}’s Shield`, { ...this.spot(foe!), text: 'Blocked' }, me)
           return
@@ -1279,7 +1319,10 @@ export abstract class Fight {
     const full = roll(dice) + (spell.addMod ? me.spellMod : 0)
     this.keepRaging(me)
     const potent = spell.level === 0 && !spell.pool && me.character.potentCantrip
-    for (const foe of this.caught(me, aim, spell)) {
+    const { hit, angle } = this.placed(me, aim, spell)
+    const { shape, size } = spell.area ?? { shape: 'burst', size: 0 }
+    this.flash = shape === 'burst' ? { kind: shape, from: this.spot(aim), size, type: spell.type! } : { kind: shape, from: this.spot(me), angle, size, type: spell.type! }
+    for (const foe of hit) {
       if (this.over) return
       const save = this.savingThrow(foe, spell.save!, foe.saveBonus(spell.save!))
       const saved = save.total >= dc
@@ -1297,6 +1340,10 @@ export abstract class Fight {
   protected spellAttack(me: Actor, foe: Actor, spell: Spell, dice: Dice): void {
     const result = this.attackRoll(me, foe, this.spellRoll(me, foe, spell))
     const mod = spell.addMod ? me.spellMod : 0
+    // A spectral weapon, or a touch, does its work beside the target.
+    this.flash = spell.kind === 'spirit' || spell.melee
+      ? { kind: 'burst', from: this.spot(foe), size: 0, type: spell.type! }
+      : { kind: 'ray', from: this.spot(me), to: this.spot(foe), hit: result.hit, type: spell.type! }
     if (!result.hit) {
       this.log('miss', `${me.name} misses ${foe.name} with ${spell.name} (${result.text})`, { ...this.spot(foe), text: 'Miss' }, me)
       if (spell.level === 0 && me.character.potentCantrip) {

@@ -3,6 +3,7 @@ import { type Session, numberOf } from '../app/session'
 import type { Actor } from '../engine/actor'
 import { type Game, groupName } from '../engine/game'
 import { HEIGHT, type Item, type Point, type Pit, type Tile, WIDTH, apart, asKnown, at, inside, solid, visibleFrom, walkBetween } from '../engine/grid'
+import { type Effect, drawEffect, flightOf, timeOf } from './effects'
 import { ICON_SIZE, iconOf } from './icons'
 
 const CELL = 28
@@ -14,6 +15,8 @@ const LONGEST = 340
 const FAR = 24
 const LAST = 7
 const POP = 900
+/** Between one shot or spell and the next, when several come at once. */
+const VOLLEY = 130
 
 /** The blue of old module maps, where everything unknown is solid ink. */
 const INK = '#2b6c9f'
@@ -41,6 +44,7 @@ export default function DungeonMap({ session }: { session: Session }) {
   const box = useRef<HTMLDivElement>(null)
   const tokens = useRef(new Map<number, Token>())
   const pops = useRef({ last: game.events.at(-1)?.id ?? 0, list: [] as { at: Point; text: string; kind: string; since: number }[] })
+  const effects = useRef<{ list: Effect[]; fallen: { token: Token; until: number }[] }>({ list: [], fallen: [] })
   const [size, setSize] = useState({ w: 640, h: 420 })
   const [hover, setHover] = useState<Point | null>(null)
   const depth = useRef(game.depth)
@@ -67,11 +71,29 @@ export default function DungeonMap({ session }: { session: Session }) {
       depth.current = game.depth
       tokens.current.clear()
       pops.current.list = []
+      effects.current = { list: [], fallen: [] }
     }
     const known = tokens.current
     const present = [...game.living, ...game.alive]
-    for (const id of [...known.keys()]) if (!present.some((a) => a.id === id)) known.delete(id)
-    const leapt = game.events.some((e) => e.id > pops.current.last && e.means === 'teleport')
+    // One after another, each with its words when it gets there.
+    const fresh = game.events.filter((e) => e.id > pops.current.last)
+    const arrives = new Map<number, number>()
+    let next = now
+    for (const e of fresh) {
+      if (e.flash) {
+        effects.current.list.push({ flash: e.flash, since: next })
+        arrives.set(e.id, next + flightOf(e.flash))
+        next += VOLLEY
+      }
+    }
+    const landed = Math.max(0, ...arrives.values())
+    for (const [id, token] of [...known]) {
+      if (present.some((a) => a.id === id)) continue
+      known.delete(id)
+      // Whoever dies stays up until what killed them arrives.
+      if (landed) effects.current.fallen.push({ token, until: landed })
+    }
+    const leapt = fresh.some((e) => e.means === 'teleport')
     for (const a of present) {
       const t = known.get(a.id)
       if (!t) known.set(a.id, { id: a.id, path: new Path2D(iconOf(a)), mark: a.kind ? numberOf(game, a) : initialOf(game, a), from: a, to: { x: a.x, y: a.y }, way: [], since: 0 })
@@ -85,10 +107,12 @@ export default function DungeonMap({ session }: { session: Session }) {
         t.since = now
       }
     }
-    for (const e of game.events) {
-      if (e.id <= pops.current.last || !e.pop) continue
-      const same = pops.current.list.filter((p) => p.at.x === e.pop!.x && p.at.y === e.pop!.y && now - p.since < 100).length
-      pops.current.list.push({ at: e.pop, text: e.pop.text, kind: e.kind, since: now + same * 250 })
+    let arrival = now
+    for (const e of fresh) {
+      arrival = arrives.get(e.id) ?? arrival
+      if (!e.pop) continue
+      const same = pops.current.list.filter((p) => p.at.x === e.pop!.x && p.at.y === e.pop!.y && Math.abs(arrival - p.since) < 100).length
+      pops.current.list.push({ at: e.pop, text: e.pop.text, kind: e.kind, since: arrival + same * 250 })
     }
     pops.current.last = game.events.at(-1)?.id ?? 0
 
@@ -96,9 +120,12 @@ export default function DungeonMap({ session }: { session: Session }) {
     const paint = () => {
       const t = performance.now()
       pops.current.list = pops.current.list.filter((p) => t - p.since < POP)
+      const { current: fx } = effects
+      fx.list = fx.list.filter((e) => t - e.since < timeOf(e.flash))
+      fx.fallen = fx.fallen.filter((f) => t < f.until)
       ctx.setTransform(scale, 0, 0, scale, 0, 0)
-      draw(ctx, session, size, known, pops.current.list, hover, t)
-      const busy = pops.current.list.length > 0 || [...known.values()].some((k) => t - k.since < timeFor(k))
+      draw(ctx, session, size, known, pops.current.list, fx, hover, t, still)
+      const busy = fx.list.length > 0 || fx.fallen.length > 0 || pops.current.list.length > 0 || [...known.values()].some((k) => t - k.since < timeFor(k))
       if (busy) frame = requestAnimationFrame(paint)
     }
     paint()
@@ -207,7 +234,7 @@ function camera(p: Point, { w, h }: { w: number; h: number }, sheet = { w: WIDTH
 
 function draw(
   ctx: CanvasRenderingContext2D, session: Session, size: { w: number; h: number }, tokens: Map<number, Token>,
-  pops: { at: Point; text: string; kind: string; since: number }[], hover: Point | null, now: number,
+  pops: { at: Point; text: string; kind: string; since: number }[], fx: { list: Effect[]; fallen: { token: Token }[] }, hover: Point | null, now: number, still: boolean,
 ): void {
   const game = session.game!
   const { floor, hero } = game
@@ -267,6 +294,9 @@ function draw(
     // Hollow means fallen.
     else if (t && !game.inTown) drawToken(ctx, place(t, now), t, DARK, h.hp > 0, many ? h.hp / h.maxHp : 1, many && h === hero && game.herosTurn, '#2f8fd0')
   }
+
+  for (const { token } of fx.fallen) drawToken(ctx, place(token, now), token, RED, true, 0, false)
+  for (const e of fx.list) drawEffect(ctx, floor, e, now, CELL, still)
 
   ctx.textAlign = 'center'
   ctx.font = '700 15px system-ui, sans-serif'
