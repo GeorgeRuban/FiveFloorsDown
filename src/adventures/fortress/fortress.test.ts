@@ -120,6 +120,24 @@ test('now and then a group has left its room for the way in, but never from the 
   expect(met).toBeLessThan(65)
 })
 
+test('a group that turns up during a search has walked there from its room', () => {
+  for (let i = 0; i < 30; i++) {
+    setRandomSource(mulberry32(i))
+    const game = new Game(party(3), 0, 'fortress')
+    game.comeBack()
+    Object.assign(game.hero, pointOf(game.floor.tiles.indexOf('down')))
+    game.descend()
+    // The dead end south of the crossroads, whose only way in is from the north.
+    const [x, y] = [44, 40]
+    game.party.forEach((h, n) => Object.assign(h, { x: 43 + (n % 2), y: 43 - Math.floor(n / 2) }))
+    game.monsters = game.monsters.filter((m) => m.kind === 'hobgoblin')
+    expect(walkable(game.floor, x, y)).toBe(true)
+    ;(game as unknown as { come(): void }).come()
+    expect(game.monsters.some((m) => game.inSight.includes(m))).toBe(true)
+    for (const m of game.monsters) expect(m.y).toBeLessThan(41)
+  }
+})
+
 /** A party that has set out, alone in the Fortress. */
 function empty(n: number, seed = 1): Game {
   setRandomSource(mulberry32(seed))

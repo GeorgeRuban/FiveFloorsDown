@@ -57,6 +57,7 @@ kbd {
 .side { display: grid; gap: 0.85rem; font-size: 0.92rem; min-width: 0; }
 .map { position: relative; height: clamp(18rem, 56vh, 42rem); border-radius: 8px; overflow: hidden; background: #2b6c9f; }
 .map canvas { display: block; position: absolute; inset: 0; cursor: pointer; touch-action: manipulation; }
+.map-away { position: absolute; left: 50%; top: 0.75rem; transform: translateX(-50%); width: max-content; max-width: calc(100% - 1.5rem); text-align: center; padding: 0.3rem 0.8rem; border-radius: 6px; background: #fbfdfe; color: #173b57; font-weight: 600; pointer-events: none; }
 .map-note { position: absolute; left: 0.5rem; bottom: 0.5rem; padding: 0.1rem 0.5rem; border-radius: 4px; background: #fbfdfe; color: #173b57; font-size: 0.85rem; pointer-events: none; }
 
 .actions { display: grid; gap: 0.75rem; margin-top: 0.75rem; }

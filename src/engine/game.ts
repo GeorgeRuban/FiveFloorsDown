@@ -10,7 +10,7 @@ import { PROFICIENCY } from './characters'
 import { type Edge, die, roll, rollD20, signed } from './dice'
 import { ARMOR, WEAPONS } from './equipment'
 import { Fight, POTIONS, type PotionId, type Step, d20Text, listed, withArticle, nameList, overPits } from './fight'
-import { type Floor, HEIGHT, type Item, type Lock, type Loot, NEIGHBORS, type Pit, type Point, type Room, type Tile, WIDTH, apart, at, canSee, canStep, onPit, pointOf, stepsFrom, visibleFrom } from './grid'
+import { type Floor, HEIGHT, type Item, type Lock, type Loot, NEIGHBORS, type Pit, type Point, type Room, type Tile, WIDTH, apart, asKnown, at, canSee, canStep, onPit, pointOf, stepsFrom, visibleFrom, walkBetween } from './grid'
 import { SIZE } from './floor'
 import { MONSTERS } from './monsters'
 import { random } from './rng'
@@ -34,6 +34,8 @@ const WANDER_BY = 18
 const HIDDEN = 15
 /** How far a search reaches, in squares: 30 feet. */
 const SEARCH = 6
+/** How near to the party a wandering group can turn up, in squares. */
+const CLOSE = 3
 /** How near someone lying in wait lets the party come, in squares. */
 const POUNCE = 2
 /** Difficulty Class to leap clear of a pit or a falling spear. */
@@ -323,17 +325,34 @@ export class Game extends Fight {
     const groups = [...new Set(this.alive.filter((m) => !m.last && !m.stays).map((m) => m.group))]
     if (!groups.length) return
     const group = groups[Math.floor(random() * groups.length)]
-    const steps = stepsFrom(this.floor, this.hero)
-    const free = [...visibleFrom(this.floor, this.hero)].filter((i) => (steps.get(i) ?? 0) >= 3 && !this.occupant(pointOf(i).x, pointOf(i).y))
-    if (!free.length) return
-    // The nearest of them can be seen from the way in, and the rest are close behind.
-    const first = pointOf(free[Math.floor(random() * free.length)])
-    const near = [...stepsFrom(this.floor, first)].sort((a, b) => a[1] - b[1]).map(([i]) => i)
-    for (const m of this.alive.filter((x) => x.group === group)) {
-      m.lurking = false
-      const spot = near.find((i) => (steps.get(i) ?? 0) >= 3 && this.floor.tiles[i] === 'floor' && !this.occupant(pointOf(i).x, pointOf(i).y))
-      if (spot !== undefined) Object.assign(m, pointOf(spot))
+    const members = this.alive.filter((m) => m.group === group)
+    const known = asKnown(this.floor)
+    const steps = stepsFrom(known, this.hero)
+    const far = (p: Point) => steps.get(at(p.x, p.y)) ?? 0
+    const free = (p: Point) => this.floor.tiles[at(p.x, p.y)] === 'floor' && far(p) >= CLOSE && !this.occupant(p.x, p.y)
+    const inView = (p: Point) => this.standing.some((h) => canSee(this.floor, h, p))
+    // They come from where they live, by doors the party may not know of, and are met where they first come into view.
+    const way = walkBetween(known, members[0], this.hero) ?? []
+    let first = way.find((p) => free(p) && inView(p))
+    for (let i = way.length - 1; i >= 0 && !first; i--) {
+      // Nothing of the way can be seen, so there's a door in it. They open it.
+      const door = at(way[i].x, way[i].y)
+      if (!['door', 'secret', 'locked'].includes(this.floor.tiles[door])) continue
+      this.floor.tiles[door] = 'open'
+      first = way.find((p) => free(p) && inView(p))
     }
+    if (!first) return
+    // If they were seen to use a hidden door, it's hidden no longer.
+    const seen = new Set(this.standing.flatMap((h) => [...visibleFrom(this.floor, h)]))
+    for (const p of way) if (this.floor.tiles[at(p.x, p.y)] === 'secret' && seen.has(at(p.x, p.y))) this.floor.tiles[at(p.x, p.y)] = 'open'
+    // The rest are close behind.
+    const near = [...stepsFrom(known, first)].sort((x, y) => x[1] - y[1]).map(([i]) => pointOf(i))
+    for (const m of members) {
+      m.lurking = false
+      const spot = near.find((p) => free(p) && far(p) >= far(first)) ?? near.find(free)
+      if (spot) Object.assign(m, spot)
+    }
+    this.look()
     this.met = this.met.filter((g) => g !== group)
     this.unaware = this.unaware.filter((g) => g !== group)
     this.notice()

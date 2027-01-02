@@ -2,12 +2,17 @@ import { useEffect, useRef, useState } from 'react'
 import { type Session, numberOf } from '../app/session'
 import type { Actor } from '../engine/actor'
 import { type Game, groupName } from '../engine/game'
-import { HEIGHT, type Item, type Point, type Pit, type Tile, WIDTH, apart, at, inside, solid, visibleFrom } from '../engine/grid'
+import { HEIGHT, type Item, type Point, type Pit, type Tile, WIDTH, apart, asKnown, at, inside, solid, visibleFrom, walkBetween } from '../engine/grid'
 import { ICON_SIZE, iconOf } from './icons'
 
 const CELL = 28
 /** Milliseconds for a token to slide to its new square. */
 const SLIDE = 140
+/** And for the longest walk, which has to be over before the next monster moves. */
+const LONGEST = 340
+/** A walk of more squares than this is shown only for its last few. */
+const FAR = 24
+const LAST = 7
 const POP = 900
 
 /** The blue of old module maps, where everything unknown is solid ink. */
@@ -25,6 +30,8 @@ interface Token {
   mark: string
   from: Point
   to: Point
+  /** The squares to pass through on the way, ending where it's going. */
+  way: Point[]
   since: number
 }
 
@@ -64,11 +71,16 @@ export default function DungeonMap({ session }: { session: Session }) {
     const known = tokens.current
     const present = [...game.living, ...game.alive]
     for (const id of [...known.keys()]) if (!present.some((a) => a.id === id)) known.delete(id)
+    const leapt = game.events.some((e) => e.id > pops.current.last && e.means === 'teleport')
     for (const a of present) {
       const t = known.get(a.id)
-      if (!t) known.set(a.id, { id: a.id, path: new Path2D(iconOf(a)), mark: a.kind ? numberOf(game, a) : initialOf(game, a), from: a, to: { x: a.x, y: a.y }, since: 0 })
+      if (!t) known.set(a.id, { id: a.id, path: new Path2D(iconOf(a)), mark: a.kind ? numberOf(game, a) : initialOf(game, a), from: a, to: { x: a.x, y: a.y }, way: [], since: 0 })
       else if (t.to.x !== a.x || t.to.y !== a.y) {
-        t.from = still ? a : place(t, now)
+        const way = still || leapt ? null : walkBetween(asKnown(game.floor), t.to, a)
+        // Whoever comes from far off is seen for the last of the way.
+        const late = way && way.length > FAR ? way.length - LAST : 0
+        t.from = !way ? a : late ? way[late - 1] : place(t, now)
+        t.way = way?.slice(late) ?? []
         t.to = { x: a.x, y: a.y }
         t.since = now
       }
@@ -86,7 +98,7 @@ export default function DungeonMap({ session }: { session: Session }) {
       pops.current.list = pops.current.list.filter((p) => t - p.since < POP)
       ctx.setTransform(scale, 0, 0, scale, 0, 0)
       draw(ctx, session, size, known, pops.current.list, hover, t)
-      const busy = pops.current.list.length > 0 || [...known.values()].some((k) => t - k.since < SLIDE)
+      const busy = pops.current.list.length > 0 || [...known.values()].some((k) => t - k.since < timeFor(k))
       if (busy) frame = requestAnimationFrame(paint)
     }
     paint()
@@ -102,7 +114,8 @@ export default function DungeonMap({ session }: { session: Session }) {
 
   const click = (e: React.MouseEvent) => {
     const p = squareAt(e)
-    if (!p || !session.yours) return
+    // In town there's nobody on the map to send anywhere.
+    if (!p || !session.yours || game.inTown) return
     if (session.walking) return session.stop()
     const who = game.inSight.find((m) => m.x === p.x && m.y === p.y)
     const friend = game.living.find((h) => h.x === p.x && h.y === p.y)
@@ -112,7 +125,7 @@ export default function DungeonMap({ session }: { session: Session }) {
   }
 
   const seen = game.inSight
-  const label = `Map of floor ${game.depth}. ${seen.length
+  const label = game.inTown ? `Map of floor ${game.depth}, as far as it’s known. The party is in ${game.adventure.town}.` : `Map of floor ${game.depth}. ${seen.length
     ? `In sight: ${seen.map((m) => `${`${m.name} ${numberOf(game, m)}`.trim()}, ${apart(m, game.hero) * 5} feet away${m.awake ? '' : ', unaware'}`).join('; ')}`
     : 'No monsters in sight'}.`
 
@@ -127,6 +140,7 @@ export default function DungeonMap({ session }: { session: Session }) {
         }}
         onPointerLeave={() => setHover(null)}
       />
+      {game.inTown && <p className="map-away">{game.living.length > 1 ? 'The party' : game.hero.name} is in {game.adventure.town}</p>}
       <p className="map-note">{hint(session, hover)}</p>
     </div>
   )
@@ -145,7 +159,7 @@ function hint(session: Session, p: Point | null): string {
     const feet = `${apart(who, game.hero) * 5} ft`
     return who.awake ? `${`${who.name} ${numberOf(game, who)}`.trim()}, ${who.hp}/${who.maxHp} HP, AC ${who.ac}, ${feet}` : `${groupName([who])}, unaware, ${feet}`
   }
-  const friend = game.living.find((h) => h.x === p.x && h.y === p.y)
+  const friend = !game.inTown && game.living.find((h) => h.x === p.x && h.y === p.y)
   if (friend && game.party.length > 1) return `${friend.name}, ${friend.hp}/${friend.maxHp} HP, AC ${friend.ac}`
   const move = session.yours ? game.moves.get(at(p.x, p.y)) : undefined
   if (move) return `Move ${move.feet} ft${move.risky ? ', provoking an Opportunity Attack' : ''}`
@@ -161,9 +175,16 @@ function hint(session: Session, p: Point | null): string {
   return names[game.floor.tiles[at(p.x, p.y)]] ?? game.floor.rooms?.find((r) => r.entered && r.squares.includes(at(p.x, p.y)))?.name ?? `Floor ${game.depth}`
 }
 
+/** How long a token takes to get where it's going. */
+const timeFor = (t: Token): number => Math.min(LONGEST, SLIDE + (t.way.length - 1) * 30)
+
 function place(t: Token, now: number): Point {
-  const k = Math.min(1, (now - t.since) / SLIDE)
-  return { x: t.from.x + (t.to.x - t.from.x) * k, y: t.from.y + (t.to.y - t.from.y) * k }
+  const along = Math.min(1, (now - t.since) / timeFor(t)) * t.way.length
+  const n = Math.floor(along)
+  if (n >= t.way.length) return t.to
+  const a = n ? t.way[n - 1] : t.from
+  const b = t.way[n]
+  return { x: a.x + (b.x - a.x) * (along - n), y: a.y + (b.y - a.y) * (along - n) }
 }
 
 /** What to keep in the middle: the leader, or in a fight the whole party, unless someone acting is far from it. */
@@ -191,7 +212,7 @@ function draw(
   const game = session.game!
   const { floor, hero } = game
   const cam = camera(middle(game, tokens, now), size, floor.size)
-  const visible = new Set(game.eyes.flatMap((h) => [...visibleFrom(floor, h)]))
+  const visible = new Set(game.inTown ? [] : game.eyes.flatMap((h) => [...visibleFrom(floor, h)]))
   ctx.fillStyle = INK
   ctx.fillRect(0, 0, size.w, size.h)
   ctx.save()
@@ -244,7 +265,7 @@ function draw(
     // The dead of earlier floors were left there.
     if (h.dead ? h.x >= 0 : game.mode === 'dead') drawGrave(ctx, h)
     // Hollow means fallen.
-    else if (t) drawToken(ctx, place(t, now), t, DARK, h.hp > 0, many ? h.hp / h.maxHp : 1, many && h === hero && game.herosTurn, '#2f8fd0')
+    else if (t && !game.inTown) drawToken(ctx, place(t, now), t, DARK, h.hp > 0, many ? h.hp / h.maxHp : 1, many && h === hero && game.herosTurn, '#2f8fd0')
   }
 
   ctx.textAlign = 'center'

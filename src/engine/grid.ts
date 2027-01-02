@@ -161,3 +161,20 @@ export function stepsFrom(f: Floor, from: Point): Map<number, number> {
   }
   return steps
 }
+
+/** A floor as those who live there know it, with every door open to them. */
+export const asKnown = (f: Floor): Floor => ({ ...f, tiles: f.tiles.map((t) => (t === 'secret' || t === 'locked' ? 'door' : t)) })
+
+/** The squares of a shortest walk, from just after one point up to another, or null if there's no way. */
+export function walkBetween(f: Floor, from: Point, to: Point): Point[] | null {
+  const steps = stepsFrom(f, to)
+  let n = steps.get(at(from.x, from.y))
+  if (n === undefined) return null
+  const out: Point[] = []
+  for (let p = from; n > 0; n--) {
+    const [dx, dy] = NEIGHBORS.find(([x, y]) => steps.get(at(p.x + x, p.y + y)) === n! - 1 && canStep(f, p, x, y))!
+    p = { x: p.x + dx, y: p.y + dy }
+    out.push(p)
+  }
+  return out
+}

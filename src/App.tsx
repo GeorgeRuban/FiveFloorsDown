@@ -101,7 +101,7 @@ export default function App() {
         <h1>{game?.adventure.name ?? 'Five Floors Down'}</h1>
         {game && (
           <p className="status" aria-live="polite">
-            Floor {game.depth}{game.mode === 'combat' && ` · Round ${game.round} · ${game.herosTurn && alone ? 'Your turn' : `${game.actor.name}’s turn`}`}
+            {game.inTown ? `In ${game.adventure.town}` : `Floor ${game.depth}`}{game.mode === 'combat' && ` · Round ${game.round} · ${game.herosTurn && alone ? 'Your turn' : `${game.actor.name}’s turn`}`}
           </p>
         )}
         <div className="masthead-buttons">
