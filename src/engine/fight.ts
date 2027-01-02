@@ -146,6 +146,10 @@ function howPast(me: Actor, other: Actor): string {
   return b === 0 ? `stepping over ${other.name}` : `pushing past ${other.name}, too big to block`
 }
 
+/** What Adrenaline Rush does for someone's Temporary HP, which don't add up. */
+export const rushGain = ({ tempHp }: Actor): string =>
+  tempHp >= PROFICIENCY ? `keeps ${tempHp} Temporary HP` : `${tempHp > 0 ? 'back up to ' : ''}${PROFICIENCY} Temporary HP`
+
 /** How far to turn a cone or a cube from straight at its target, in radians: the least first, and up to a quarter turn. */
 const TURNS = [0, ...Array.from({ length: 30 }, (_, i) => ((i + 1) * Math.PI) / 60).flatMap((a) => [a, -a])]
 
@@ -995,8 +999,8 @@ export abstract class Fight {
       case 'adrenalineRush':
         me.spend('rush')
         me.dashes++
+        this.log('info', `${me.name} uses Adrenaline Rush: Dash, ${rushGain(me)}`, undefined, me)
         me.tempHp = Math.max(me.tempHp, PROFICIENCY)
-        this.log('info', `${me.name} uses Adrenaline Rush: Dash and ${PROFICIENCY} Temporary HP`, undefined, me)
         this.getUp(me)
         break
       case 'steadyAim':

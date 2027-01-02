@@ -673,6 +673,16 @@ describe('a party', () => {
     expect(foes[0].hp).toBe(7 - 3)
   })
 
+  test('Adrenaline Rush says what it does for Temporary HP, which don’t add up', () => {
+    for (const [before, after, words] of [[0, 2, 'Dash, 2 Temporary HP'], [1, 2, 'Dash, back up to 2 Temporary HP'], [2, 2, 'Dash, keeps 2 Temporary HP'], [5, 5, 'Dash, keeps 5 Temporary HP']] as const) {
+      const { game, me } = room(Fighter, ['@....o'])
+      me.tempHp = before
+      game.perform(find(game, null, 'adrenalineRush'), null)
+      expect(me.tempHp).toBe(after)
+      expect(game.events.at(-1)!.text).toBe(`Grusha Ironjaw uses Adrenaline Rush: ${words}`)
+    }
+  })
+
   test('shots and spells say what they look like', () => {
     const flash = (b: Build, id: string, rows: string[], roll: number) => {
       const { game, foes } = room(b, rows)

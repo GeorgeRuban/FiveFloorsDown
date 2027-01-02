@@ -1,6 +1,6 @@
 import type { Hero } from '../engine/actor'
 import { type Session, numberOf } from '../app/session'
-import { type Option, POTIONS, type PotionId, isBonus, isForFriend, isHarm, nameList, optionName } from '../engine/fight'
+import { type Option, POTIONS, type PotionId, isBonus, isForFriend, isHarm, nameList, optionName, rushGain } from '../engine/fight'
 import { SHORT_RESTS, groupName } from '../engine/game'
 import { signed } from '../engine/dice'
 
@@ -11,7 +11,6 @@ const NOTES: Partial<Record<Option['kind'], string>> = {
   disengage: 'Leave reach safely',
   cunningDisengage: 'Leave reach safely',
   dodge: 'Attacks against you have Disadvantage',
-  adrenalineRush: 'Dash and 2 Temporary HP',
   jaunt: 'Then choose a square within 30 ft',
   steadyAim: 'Advantage on your next attack, but no moving',
   actionSurge: 'Another action this turn',
@@ -45,6 +44,7 @@ function OptionButton({ session, option: o, index }: { session: Session; option:
   if (extra) notes.push(extra)
   if (o.kind === 'potion' || o.kind === 'greater') notes.push(`${game.potions[o.kind]} left`)
   if (o.kind === 'secondWind' || o.kind === 'rage') notes.push(`${me.left(o.kind)} left`)
+  if (o.kind === 'adrenalineRush') notes.push('Dash', rushGain(me), `${me.left('rush')} left`)
   if (o.kind === 'sacredWeapon') notes.push(`${me.left('channel')} left`)
   if (o.kind === 'weapon' && o.thrown) notes.push(`${me.held(o.weapon)} left`)
   if (o.kind === 'spell') {
